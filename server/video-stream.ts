@@ -6,11 +6,13 @@ import { basename, dirname, join, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { resolveAdbExecutable } from './adb.js';
+import { detectAndroidDisplayInfo, type DisplayFocusInfo } from './android-display.js';
 
 const execute = promisify(execFile);
 const SCRCPY_VERSION = '3.2';
 const DEVICE_SERVER_PATH = '/data/local/tmp/app-step-scrcpy-server.jar';
 const DEFAULT_BACKPRESSURE_TIMEOUT_MS = 10_000;
+const DEFAULT_DISPLAY_WATCH_INTERVAL_MS = 2_500;
 const ADB_PUSH_TIMEOUT_MS = 15_000;
 const ADB_CONTROL_TIMEOUT_MS = 10_000;
 const ADB_CLEANUP_TIMEOUT_MS = 5_000;
@@ -20,7 +22,9 @@ export interface AndroidStreamOptions {
   maxSize?: number;
   maxFps?: number;
   clientId?: string;
+  displayId?: number;
   backpressureTimeoutMs?: number;
+  displayWatchIntervalMs?: number;
 }
 
 export interface AndroidVideoSource {
@@ -43,6 +47,7 @@ export interface VideoStreamManagerDeps {
     isClosed: () => boolean,
     log: VideoStreamLogger,
   ) => Promise<AndroidVideoSource>;
+  detectDisplayInfo?: (deviceId: string) => Promise<DisplayFocusInfo>;
   logger?: VideoStreamLogger;
 }
 
@@ -54,7 +59,9 @@ const consoleVideoLogger: VideoStreamLogger = {
 
 interface AndroidStream {
   clientId?: string;
+  displayId: number;
   isAlive: () => boolean;
+  syncDisplay: () => Promise<void>;
   cleanup: (reason?: string, forceDestroyResponse?: boolean) => Promise<void>;
   teardown: Promise<void> | null;
 }
@@ -70,10 +77,17 @@ export class VideoStreamManager {
   private androidStreams = new Map<string, AndroidStream>();
   private androidTeardowns = new Map<string, Promise<void>>();
   private readonly openAndroidSource: NonNullable<VideoStreamManagerDeps['openAndroidSource']>;
+  private readonly detectDisplayInfo: NonNullable<VideoStreamManagerDeps['detectDisplayInfo']>;
   private readonly log: VideoStreamLogger;
 
   constructor(deps: VideoStreamManagerDeps = {}) {
     this.openAndroidSource = deps.openAndroidSource ?? defaultOpenAndroidSource;
+    this.detectDisplayInfo = deps.detectDisplayInfo ?? (
+      // 当测试仅注入了自定义 openAndroidSource 而未注入 detectDisplayInfo 时，默认返回单屏 0，避免测试环境调用真实 adb。
+      deps.openAndroidSource
+        ? async () => ({ displayId: 0, displayIds: [0], reason: 'mock-default' })
+        : detectAndroidDisplayInfo
+    );
     this.log = deps.logger ?? consoleVideoLogger;
   }
 
@@ -100,11 +114,15 @@ export class VideoStreamManager {
     }
 
     const backpressureTimeoutMs = options.backpressureTimeoutMs ?? DEFAULT_BACKPRESSURE_TIMEOUT_MS;
+    const displayWatchIntervalMs = options.displayWatchIntervalMs ?? DEFAULT_DISPLAY_WATCH_INTERVAL_MS;
     let source: AndroidVideoSource | null = null;
     let sourceTeardownPromise: Promise<void> | null = null;
     let closed = false;
     let cleanupPromise: Promise<void> | null = null;
     let backpressureTimer: NodeJS.Timeout | null = null;
+    let displayWatchTimer: NodeJS.Timeout | null = null;
+    let checkingDisplay = false;
+    let activeDisplayId = options.displayId ?? 0;
 
     const teardownSource = (): Promise<void> => {
       if (!source) return Promise.resolve();
@@ -125,6 +143,13 @@ export class VideoStreamManager {
       }
     };
 
+    const clearDisplayWatchTimer = () => {
+      if (displayWatchTimer) {
+        clearInterval(displayWatchTimer);
+        displayWatchTimer = null;
+      }
+    };
+
     const onDrain = () => {
       clearBackpressureTimer();
       if (!closed && source && !source.stream.destroyed) {
@@ -134,7 +159,9 @@ export class VideoStreamManager {
 
     const stream: AndroidStream = {
       clientId: options.clientId,
+      displayId: activeDisplayId,
       isAlive: () => !closed && !response.destroyed && !response.writableEnded,
+      syncDisplay: async () => undefined,
       cleanup: async () => undefined,
       teardown: null,
     };
@@ -148,6 +175,7 @@ export class VideoStreamManager {
       }
       closed = true;
       clearBackpressureTimer();
+      clearDisplayWatchTimer();
       response.off('drain', onDrain);
       if (this.androidStreams.get(deviceId) === stream) this.androidStreams.delete(deviceId);
       if (reason) {
@@ -168,20 +196,57 @@ export class VideoStreamManager {
       return cleanupPromise;
     };
 
+    const syncDisplay = async () => {
+      if (closed || checkingDisplay || options.displayId !== undefined) return;
+      checkingDisplay = true;
+      try {
+        const info = await this.detectDisplayInfo(deviceId);
+        if (closed) return;
+        if (info.displayId !== activeDisplayId) {
+          this.log.info('video', `检测到设备 ${deviceId} 前台屏幕切换：display_id ${activeDisplayId} → ${info.displayId}（可用屏=${JSON.stringify(info.displayIds)}），主动切换视频流`);
+          if (!response.writableEnded && !response.destroyed) response.end();
+          void cleanup(`前台屏幕切换至 display_id=${info.displayId}`);
+        }
+      } catch {
+        // 切屏探测异常不影响当前正在播放的视频流。
+      } finally {
+        checkingDisplay = false;
+      }
+    };
+
     stream.cleanup = cleanup;
+    stream.syncDisplay = syncDisplay;
     // 在任何异步预检之前占位，避免浏览器的重复媒体请求同时启动两条设备流。
     this.androidStreams.set(deviceId, stream);
     response.once('close', () => void cleanup('客户端连接关闭'));
     response.once('error', () => void cleanup('客户端连接错误'));
 
     try {
+      const displayInfo = options.displayId !== undefined
+        ? { displayId: options.displayId, displayIds: [options.displayId], reason: 'explicit' }
+        : await this.detectDisplayInfo(deviceId);
+      assertStreamOpen(closed || response.destroyed || response.writableEnded);
+      activeDisplayId = displayInfo.displayId;
+      stream.displayId = activeDisplayId;
+      if (displayInfo.displayIds.length > 1 || activeDisplayId > 0) {
+        this.log.info('video', `设备 ${deviceId} 存在多虚拟屏：当前选择 display_id=${activeDisplayId}（可用屏=${JSON.stringify(displayInfo.displayIds)}，依据=${displayInfo.reason}）`);
+      }
+
       source = await this.openAndroidSource(
         deviceId,
-        options,
+        { ...options, displayId: activeDisplayId },
         () => closed || response.destroyed || response.writableEnded,
         this.log,
       );
       assertStreamOpen(closed || response.destroyed || response.writableEnded);
+
+      // 多屏设备或未锁定 displayId 时，定期检测前台焦点屏是否切换（如 MuMu 12 多标签切换 App），自动切流跟随。
+      if (options.displayId === undefined && displayWatchIntervalMs > 0) {
+        displayWatchTimer = setInterval(() => {
+          void syncDisplay();
+        }, displayWatchIntervalMs);
+        displayWatchTimer.unref();
+      }
 
       // 关闭 Nagle 算法并立即刷新响应头，避免 Windows 本地回环上小包（SPS/PPS 帧头）被延迟缓冲。
       response.socket?.setNoDelay(true);
@@ -270,6 +335,17 @@ export class VideoStreamManager {
     upstream.end();
   }
 
+  getAndroidDisplayId(deviceId: string): number {
+    return this.androidStreams.get(deviceId)?.displayId ?? 0;
+  }
+
+  /** 操作后主动检查设备是否切换到了新的虚拟显示（如 MuMu 12 打开新标签页 App）。 */
+  async syncAndroidDisplay(deviceId: string): Promise<void> {
+    const stream = this.androidStreams.get(deviceId);
+    if (!stream) return;
+    await stream.syncDisplay();
+  }
+
   async stopAndroid(deviceId: string): Promise<void> {
     const stream = this.androidStreams.get(deviceId);
     if (stream) {
@@ -322,9 +398,10 @@ async function defaultOpenAndroidSource(
   };
 
   try {
+    const displayId = options.displayId ?? 0;
     const serverPath = await findScrcpyServer();
     assertStreamOpen(isClosed());
-    log.info('video', `使用 scrcpy-server：${serverPath}`);
+    log.info('video', `使用 scrcpy-server（display_id=${displayId}）：${serverPath}`);
     const scid = Math.floor(Math.random() * 0x7fffffff).toString(16).padStart(8, '0');
     socketName = `scrcpy_${scid}`;
     await execute(resolveAdbExecutable(), ['-s', deviceId, 'push', serverPath, DEVICE_SERVER_PATH], { timeout: ADB_PUSH_TIMEOUT_MS });
@@ -342,7 +419,7 @@ async function defaultOpenAndroidSource(
     reverseCreated = true;
     assertStreamOpen(isClosed());
     log.info('video', `ADB reverse 已建立：${socketName} → 127.0.0.1:${listenerAddress.port}`);
-    androidServer = spawn(resolveAdbExecutable(), [
+    const serverArgs = [
       '-s', deviceId, 'shell', `CLASSPATH=${DEVICE_SERVER_PATH}`, 'app_process', '/',
       'com.genymobile.scrcpy.Server', SCRCPY_VERSION, `scid=${scid}`, 'log_level=warn',
       `video_bit_rate=${options.bitRate ?? 4_000_000}`, `max_size=${options.maxSize ?? 1280}`, `max_fps=${options.maxFps ?? 30}`, 'audio=false',
@@ -350,7 +427,11 @@ async function defaultOpenAndroidSource(
       'video_codec_options=i-frame-interval:int=1',
       'control=false', 'raw_stream=false', 'send_device_meta=false',
       'send_codec_meta=false', 'send_frame_meta=true', 'cleanup=false',
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    ];
+    if (displayId > 0) {
+      serverArgs.push(`display_id=${displayId}`);
+    }
+    androidServer = spawn(resolveAdbExecutable(), serverArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
     // 部分 Android 设备和 Windows 模拟器下 adb shell 会把远程 stderr 合并到 stdout，双通道一并采集。
     const collectOutput = (chunk: Buffer) => { serverError = `${serverError}${chunk.toString()}`.slice(-2000); };
     androidServer.stdout!.on('data', collectOutput);

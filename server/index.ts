@@ -7,6 +7,7 @@ import { delimiter, extname, join, normalize } from 'node:path';
 import { homedir } from 'node:os';
 import { AppiumClient } from '../electron/appium-client.js';
 import { configureAdbEnvironment, configureAdbServerPort, resolveAdbExecutable } from './adb.js';
+import { detectAndroidDisplayId } from './android-display.js';
 import { repairAppiumCache } from './appium-cache.js';
 import { analyzeElement, applyLiveMatches, isOccurrenceLocator, isScopedLocator, rectWithin, type LiveCandidateMatch } from '../electron/locator.js';
 import { generateAiCase, testAiConnection } from './ai.js';
@@ -286,7 +287,11 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   }
   if (method === 'GET' && path === '/api/session/screenshot') {
     if (usesAdbAndroid()) {
-      const screenshot = await adbScreenshot(activeConfig!.deviceId).catch(() => client.screenshot());
+      const deviceId = activeConfig!.deviceId;
+      const displayId = video.getAndroidDisplayId(deviceId) || await detectAndroidDisplayId(deviceId);
+      const screenshot = displayId > 0
+        ? await adbScreenshot(deviceId, displayId).catch(() => client.screenshot()).catch(() => adbScreenshot(deviceId))
+        : await adbScreenshot(deviceId).catch(() => client.screenshot());
       return sendJson(response, 200, { screenshot });
     }
     return sendJson(response, 200, { screenshot: await client.screenshot() });
@@ -648,12 +653,27 @@ async function replay(script: ProjectScript, startIndex = 0): Promise<ReplayRepo
   return report;
 }
 
-/** Android 直接走 adb 截图，比 Appium 截图快，用于首屏兜底。 */
-function adbScreenshot(deviceId: string): Promise<string> {
+/** Android 直接走 adb 截图，比 Appium 截图快，用于首屏兜底；支持多虚拟屏指定 displayId 并校验 PNG 魔数。 */
+function adbScreenshot(deviceId: string, displayId = 0): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(resolveAdbExecutable(), ['-s', deviceId, 'exec-out', 'screencap', '-p'], { encoding: 'buffer', maxBuffer: 25 * 1024 * 1024 }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(Buffer.from(stdout).toString('base64'));
+    const args = ['-s', deviceId, 'exec-out', 'screencap', '-p'];
+    if (displayId > 0) args.push('-d', String(displayId));
+    execFile(resolveAdbExecutable(), args, { encoding: 'buffer', maxBuffer: 25 * 1024 * 1024, timeout: 8_000 }, (error, stdout) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      const buffer = Buffer.from(stdout);
+      const isPng = buffer.byteLength > 128
+        && buffer[0] === 0x89
+        && buffer[1] === 0x50
+        && buffer[2] === 0x4e
+        && buffer[3] === 0x47;
+      if (!isPng) {
+        reject(new Error(`adb screencap 未返回有效 PNG（displayId=${displayId}，size=${buffer.byteLength}）`));
+        return;
+      }
+      resolve(buffer.toString('base64'));
     });
   });
 }
@@ -717,12 +737,16 @@ function requireGestureTarget(target: Target | undefined): void {
   if (!target || (!target.locator && !target.coordinate && !target.bounds)) throw new Error('手势需要控件定位器或坐标目标');
 }
 
-/** 记录期间才在 iOS 后台刷新控件树；非录制状态保持低负载，手动刷新和元素拾取仍按需取最新树。 */
+/** 记录期间才在 iOS 后台刷新控件树；Android 操作后同时检查前台虚拟屏是否切换（如 MuMu 12 多标签打开 App）。 */
 function scheduleSourceRefresh(): void {
   if (activeConfig?.platform === 'ios' && !recordingActive) return;
   const delay = activeConfig?.platform === 'ios' ? 600 : 250;
+  const deviceId = activeConfig?.platform === 'android' ? activeConfig.deviceId : null;
   setTimeout(() => {
     if (activeConfig?.platform !== 'ios' || recordingActive) void client.refreshSource();
+    if (deviceId && activeConfig?.deviceId === deviceId) {
+      void video.syncAndroidDisplay(deviceId);
+    }
   }, delay).unref();
 }
 

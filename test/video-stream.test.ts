@@ -216,3 +216,47 @@ test('启动阶段等待设备视频通道时客户端提前断开，不泄漏�
   await manager.close();
   assert.equal(teardownCount, 2);
 });
+
+test('多虚拟屏设备自动采集前台焦点 display_id，前台切屏时主动结束旧流并切到新屏', async () => {
+  const openedDisplayIds: number[] = [];
+  let teardownCount = 0;
+  let currentFocus = { displayId: 8, displayIds: [0, 8, 9], reason: 'currentFocusNonZero' };
+
+  const manager = new VideoStreamManager({
+    detectDisplayInfo: async () => currentFocus,
+    openAndroidSource: async (_deviceId, options): Promise<AndroidVideoSource> => {
+      openedDisplayIds.push(options.displayId ?? 0);
+      return {
+        stream: new PassThrough(),
+        teardown: async () => { teardownCount += 1; },
+      };
+    },
+  });
+
+  const first = new MockServerResponse();
+  await manager.streamAndroid('emulator-5554', first as unknown as ServerResponse, {
+    clientId: 'tab-display',
+    displayWatchIntervalMs: 0,
+  });
+  assert.equal(first.statusCode, 200);
+  assert.deepEqual(openedDisplayIds, [8]);
+  assert.equal(manager.getAndroidDisplayId('emulator-5554'), 8);
+
+  // 模拟用户在模拟器中切到 display 9 的另一个标签页 App
+  currentFocus = { displayId: 9, displayIds: [0, 8, 9], reason: 'topFocusedDisplayId' };
+  await manager.syncAndroidDisplay('emulator-5554');
+  await waitUntil(() => first.writableEnded && teardownCount === 1);
+
+  // 前端收到流结束后自动重连，服务端应立即拉起 display 9 的新流
+  const second = new MockServerResponse();
+  await manager.streamAndroid('emulator-5554', second as unknown as ServerResponse, {
+    clientId: 'tab-display',
+    displayWatchIntervalMs: 0,
+  });
+  assert.equal(second.statusCode, 200);
+  assert.deepEqual(openedDisplayIds, [8, 9]);
+  assert.equal(manager.getAndroidDisplayId('emulator-5554'), 9);
+
+  await manager.close();
+  assert.equal(teardownCount, 2);
+});
