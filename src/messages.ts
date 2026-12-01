@@ -158,6 +158,7 @@ const enUS: Record<string, string> = {
   'iOS 实时设备画面': 'Live iOS device view',
   '当前浏览器不支持 WebCodecs，请使用最新版 Chrome 或 Edge': 'This browser does not support WebCodecs. Use the latest Chrome or Edge.',
   'Android 视频流失败：{message}': 'Android video failed: {message}',
+  'Android 视频流已断开': 'Android video stream disconnected',
   '非法 scrcpy 帧长度：{size}': 'Invalid scrcpy frame length: {size}',
   '浏览器未提供流式响应读取能力': 'The browser does not support streaming response reads',
   '选择断言条件': 'Choose assertion condition',

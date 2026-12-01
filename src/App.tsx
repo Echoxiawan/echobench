@@ -9,6 +9,7 @@ import { clearDraft, loadDraft, saveDraft } from './draft';
 import { clampLayout, defaultLayout, layoutLimits, loadLayout, saveLayout, type PanelLayout } from './layout';
 import { useI18n } from './i18n';
 import { errorText, localeOptions, localizeGeneratedText } from './messages';
+import { createStreamClientId, startAndroidVideoStream } from './android-video';
 
 type ReplayRun = { total: number; startIndex: number; status: 'running' | 'passed' | 'failed'; startedAt: number; finishedAt?: number; duration?: number; results: Record<number, ReplayStepResult> };
 type DebugRun = { stepId: string; status: 'running' | 'passed' | 'failed'; message?: string; duration?: number; activity?: string };
@@ -17,6 +18,7 @@ const specialKeys: Record<string, KeyName> = { Backspace: 'backspace', Enter: 'e
 const actionNames: Record<Step['action'], string> = { tap: '点击', doubleTap: '双击', longPress: '长按', pinch: '双指缩放', input: '输入', swipe: '滑动', back: '返回', wait: '断言' };
 const conditionNames: Record<WaitCondition, string> = { exists: '控件出现', visible: '控件可见', hidden: '控件隐藏', enabled: '控件可用', disabled: '控件禁用', checked: '控件已选中', unchecked: '控件未选中', empty: '控件内容为空', text: '控件文本匹配', stable: '页面稳定' };
 const uid = () => crypto.randomUUID();
+const STREAM_CLIENT_ID = createStreamClientId();
 const DEFAULT_PROJECT_NAMES = new Set(['应用操作录制', 'App recording']);
 
 export function App() {
@@ -134,6 +136,7 @@ export function App() {
   const refresh = useCallback(async () => {
     if (!session) return;
     try {
+      setError('');
       const shot = await window.studio.screenshot().catch(() => null);
       if (shot) setInitialShot(shot);
       if (session.video === 'none') { setStreamStatus('playing'); return; }
@@ -142,7 +145,7 @@ export function App() {
       setStreamNonce((value) => value + 1);
     }
     catch (cause) { setError(errorText(locale, cause)); }
-  }, [session]);
+  }, [session, locale]);
 
   useEffect(() => {
     // 新页面不继承后端旧会话；刷新、崩溃恢复和重新打开都会从干净状态开始。
@@ -2336,13 +2339,6 @@ function LabelEditor({ name = '标签', value, allowEmpty = false, onChange, onA
   </div>;
 }
 
-const ANDROID_VIDEO_CODEC = 'avc1.42C029';
-const SCRCPY_FRAME_HEADER_SIZE = 12;
-const MAX_SCRCPY_PACKET_SIZE = 16 * 1024 * 1024;
-const SCRCPY_PACKET_FLAG_CONFIG = 1n << 63n;
-const SCRCPY_PACKET_FLAG_KEY_FRAME = 1n << 62n;
-const SCRCPY_PACKET_PTS_MASK = (1n << 62n) - 1n;
-
 const EchoMark = () => <svg className="echo-mark" viewBox="0 0 32 32" aria-hidden="true">
   <rect x="3.5" y="3.5" width="12" height="25" rx="4" fill="none" stroke="currentColor" strokeWidth="2.2" />
   <path d="M7.5 6.5h4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
@@ -2387,24 +2383,25 @@ const AndroidVideo = ({ nonce, src = '/api/video/android', initialShot, screensh
   const { locale, t } = useI18n();
   const localRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const initialShotRef = useRef(initialShot);
+  const screenshotRef = useRef(screenshot);
+  const localeRef = useRef(locale);
+  const tRef = useRef(t);
+  initialShotRef.current = initialShot;
+  screenshotRef.current = screenshot;
+  localeRef.current = locale;
+  tRef.current = t;
 
   useEffect(() => {
     const video = localRef.current;
     if (!video) return;
     if (!('VideoDecoder' in window)) {
       setStreamStatus('failed');
-      setError(t('当前浏览器不支持 WebCodecs，请使用最新版 Chrome 或 Edge'));
+      setError(tRef.current('当前浏览器不支持 WebCodecs，请使用最新版 Chrome 或 Edge'));
       return;
     }
 
-    const controller = new AbortController();
-    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let disposed = false;
-    let pending = new Uint8Array(0);
-    let codecConfig = new Uint8Array(0);
-    let basePts: bigint | null = null;
-    let lastTimestamp = -1;
-    let receivedKeyFrame = false;
     let initialScreenshot: HTMLImageElement | null = null;
     let videoVisible = false;
 
@@ -2433,7 +2430,7 @@ const AndroidVideo = ({ nonce, src = '/api/video/android', initialShot, screensh
     };
     const loadInitialScreenshot = async () => {
       try {
-        const shot = initialShot ?? await (screenshot ? screenshot() : window.studio.screenshot());
+        const shot = initialShotRef.current ?? await (screenshotRef.current ? screenshotRef.current() : window.studio.screenshot());
         if (disposed) return;
         const image = new Image();
         image.onload = () => {
@@ -2464,91 +2461,43 @@ const AndroidVideo = ({ nonce, src = '/api/video/android', initialShot, screensh
       }
     };
 
-    const fail = (cause: unknown) => {
-      if (disposed || (cause instanceof DOMException && cause.name === 'AbortError')) return;
-      setStreamStatus('failed');
-      setError(t('Android 视频流失败：{message}', { message: errorText(locale, cause) }));
-    };
-    const decoder = new VideoDecoder({
-      output: (frame) => {
-        try {
-          if (!disposed) {
-            drawToCanvas(frame, frame.displayWidth, frame.displayHeight);
-            if (!videoVisible) guardScreenshot();
+    const stream = startAndroidVideoStream({
+      src,
+      nonce,
+      clientId: STREAM_CLIENT_ID,
+      onFrame: (frame) => {
+        if (disposed) return;
+        drawToCanvas(frame as unknown as CanvasImageSource, frame.displayWidth, frame.displayHeight);
+        if (!videoVisible) {
+          guardScreenshot();
+          if (!initialScreenshot) {
+            videoVisible = true;
+            setStreamStatus('playing');
           }
+        } else {
+          setStreamStatus('playing');
         }
-        finally { frame.close(); }
       },
-      error: fail,
+      onStatus: (status) => {
+        if (!disposed) setStreamStatus(status);
+      },
+      onRecovered: () => {
+        if (!disposed) setError('');
+      },
+      onError: (cause) => {
+        if (!disposed) setError(tRef.current('Android 视频流失败：{message}', { message: errorText(localeRef.current, cause) }));
+      },
     });
-    decoder.configure({ codec: ANDROID_VIDEO_CODEC, optimizeForLatency: true, hardwareAcceleration: 'prefer-software' });
-
-    const decodePacket = (flagsAndPts: bigint, payload: Uint8Array) => {
-      if ((flagsAndPts & SCRCPY_PACKET_FLAG_CONFIG) !== 0n) { codecConfig = payload.slice(); return; }
-      const keyFrame = (flagsAndPts & SCRCPY_PACKET_FLAG_KEY_FRAME) !== 0n;
-      if (!receivedKeyFrame && !keyFrame) return;
-      const pts = flagsAndPts & SCRCPY_PACKET_PTS_MASK;
-      basePts ??= pts;
-      let timestamp = Number(pts - basePts);
-      if (!Number.isSafeInteger(timestamp) || timestamp < 0) timestamp = Math.max(0, lastTimestamp + 1);
-      timestamp = Math.max(timestamp, lastTimestamp + 1);
-      lastTimestamp = timestamp;
-      if (!keyFrame && decoder.decodeQueueSize > 2) return;
-      const data = keyFrame && codecConfig.byteLength > 0 ? concatenateBytes(codecConfig, payload) : payload;
-      decoder.decode(new EncodedVideoChunk({ type: keyFrame ? 'key' : 'delta', timestamp, data }));
-      if (keyFrame) receivedKeyFrame = true;
-    };
-    const parsePackets = () => {
-      let offset = 0;
-      const view = new DataView(pending.buffer, pending.byteOffset, pending.byteLength);
-      while (pending.byteLength - offset >= SCRCPY_FRAME_HEADER_SIZE) {
-        const packetSize = view.getUint32(offset + 8);
-        if (packetSize === 0 || packetSize > MAX_SCRCPY_PACKET_SIZE) throw new Error(`非法 scrcpy 帧长度：${packetSize}`);
-        const packetEnd = offset + SCRCPY_FRAME_HEADER_SIZE + packetSize;
-        if (packetEnd > pending.byteLength) break;
-        decodePacket(view.getBigUint64(offset), pending.subarray(offset + SCRCPY_FRAME_HEADER_SIZE, packetEnd));
-        offset = packetEnd;
-      }
-      if (offset > 0) pending = pending.slice(offset);
-    };
-
-    const start = async () => {
-      try {
-        const response = await fetch(`${src}${src.includes('?') ? '&' : '?'}v=${nonce}`, { signal: controller.signal, cache: 'no-store' });
-        if (!response.ok) {
-          const value = await response.json().catch(() => ({ error: `HTTP ${response.status}` })) as { error?: string };
-          throw new Error(value.error ?? `HTTP ${response.status}`);
-        }
-        if (!response.body) throw new Error('浏览器未提供流式响应读取能力');
-        reader = response.body.getReader();
-        while (!disposed) {
-          const result = await reader.read();
-          if (result.done) break;
-          if (result.value.byteLength > 0) { pending = concatenateBytes(pending, result.value); parsePackets(); }
-        }
-      } catch (cause) { fail(cause); }
-    };
 
     void loadInitialScreenshot();
-    void start();
     return () => {
       disposed = true;
-      controller.abort();
-      void reader?.cancel().catch(() => undefined);
-      if (decoder.state !== 'closed') decoder.close();
-      pending = new Uint8Array(0);
+      stream.dispose();
     };
-  }, [nonce, src, initialShot, screenshot, setError, setStreamStatus]);
+  }, [nonce, src, setError, setStreamStatus]);
 
   return <><canvas ref={canvasRef} className="android-video-canvas" /><video ref={localRef} className="android-video-decoder" muted playsInline /></>;
 };
-
-function concatenateBytes(left: Uint8Array, right: Uint8Array): Uint8Array {
-  const joined = new Uint8Array(left.byteLength + right.byteLength);
-  joined.set(left);
-  joined.set(right, left.byteLength);
-  return joined;
-}
 
 function isTextEntry(element: HTMLElement): boolean { return element.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName); }
 function withInputStep(list: Step[], step: InputStep | null): Step[] {

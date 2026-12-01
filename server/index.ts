@@ -89,12 +89,13 @@ const server = createServer(async (request, response) => {
     if (url.pathname === '/api/events') return openEventStream(response);
     if (url.pathname === '/api/video/android') {
       if (!activeConfig || activeConfig.platform !== 'android') return sendJson(response, 409, { error: '当前不是 Android 会话' });
+      const clientId = url.searchParams.get('clientId') ?? undefined;
       if (attachedSession) {
         if (attachedVideo !== 'android') return sendJson(response, 409, { error: '附加会话没有可用的 Android 视频设备' });
-        return await video.streamAndroid(activeConfig.deviceId, response);
+        return await video.streamAndroid(activeConfig.deviceId, response, { clientId });
       }
       await wakeAndroid(activeConfig.deviceId);
-      return await video.streamAndroid(activeConfig.deviceId, response);
+      return await video.streamAndroid(activeConfig.deviceId, response, { clientId });
     }
     if (url.pathname === '/api/video/ios') {
       if (!activeConfig || activeConfig.platform !== 'ios') return sendJson(response, 409, { error: '当前不是 iOS 会话' });
@@ -104,7 +105,8 @@ const server = createServer(async (request, response) => {
     if (url.pathname === '/api/multi/video' && request.method === 'GET') {
       const deviceId = url.searchParams.get('deviceId') ?? '';
       if (!deviceId) return sendJson(response, 400, { error: '缺少 deviceId' });
-      return await multi.streamVideo(deviceId, response);
+      const clientId = url.searchParams.get('clientId') ?? undefined;
+      return await multi.streamVideo(deviceId, response, clientId);
     }
     if (url.pathname.startsWith('/api/')) return await handleApi(request, response, url.pathname);
     await serveStatic(url.pathname, response);

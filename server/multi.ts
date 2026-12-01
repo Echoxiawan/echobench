@@ -142,11 +142,11 @@ export class MultiDeviceManager {
     return this.status().devices;
   }
 
-  async streamVideo(deviceId: string, response: import('node:http').ServerResponse): Promise<void> {
+  async streamVideo(deviceId: string, response: import('node:http').ServerResponse, clientId?: string): Promise<void> {
     const device = this.devices.get(deviceId);
     if (!device) throw new Error('设备不在多端同步会话中');
     if (device.platform === 'android') {
-      await this.deps.video.streamAndroid(deviceId, response, { bitRate: 2_000_000, maxSize: 960, maxFps: 15 });
+      await this.deps.video.streamAndroid(deviceId, response, { bitRate: 2_000_000, maxSize: 960, maxFps: 15, clientId });
       return;
     }
     if (!device.mjpegPort) throw new Error('该设备没有可用的 MJPEG 端口');

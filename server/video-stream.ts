@@ -3,121 +3,221 @@ import { access, realpath } from 'node:fs/promises';
 import { request as httpRequest, type ServerResponse } from 'node:http';
 import { createServer, type Server, type Socket } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
+import type { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { resolveAdbExecutable } from './adb.js';
 
 const execute = promisify(execFile);
 const SCRCPY_VERSION = '3.2';
 const DEVICE_SERVER_PATH = '/data/local/tmp/app-step-scrcpy-server.jar';
+const DEFAULT_BACKPRESSURE_TIMEOUT_MS = 10_000;
+const ADB_PUSH_TIMEOUT_MS = 15_000;
+const ADB_CONTROL_TIMEOUT_MS = 10_000;
+const ADB_CLEANUP_TIMEOUT_MS = 5_000;
 
 export interface AndroidStreamOptions {
   bitRate?: number;
   maxSize?: number;
   maxFps?: number;
+  clientId?: string;
+  backpressureTimeoutMs?: number;
+}
+
+export interface AndroidVideoSource {
+  stream: Readable & { destroy: (error?: Error) => unknown; destroyed?: boolean };
+  onStderr?: (listener: (chunk: Buffer) => void) => void;
+  onExit?: (listener: () => void) => void;
+  teardown: () => Promise<void>;
+}
+
+export interface VideoStreamManagerDeps {
+  openAndroidSource?: (
+    deviceId: string,
+    options: AndroidStreamOptions,
+    isClosed: () => boolean,
+  ) => Promise<AndroidVideoSource>;
 }
 
 interface AndroidStream {
-  cleanup: () => Promise<void>;
+  clientId?: string;
+  isAlive: () => boolean;
+  cleanup: (reason?: string, forceDestroyResponse?: boolean) => Promise<void>;
   teardown: Promise<void> | null;
+}
+
+class StreamCancelledError extends Error {
+  constructor() {
+    super('Android 视频请求已取消');
+    this.name = 'StreamCancelledError';
+  }
 }
 
 export class VideoStreamManager {
   private androidStreams = new Map<string, AndroidStream>();
   private androidTeardowns = new Map<string, Promise<void>>();
+  private readonly openAndroidSource: NonNullable<VideoStreamManagerDeps['openAndroidSource']>;
+
+  constructor(deps: VideoStreamManagerDeps = {}) {
+    this.openAndroidSource = deps.openAndroidSource ?? defaultOpenAndroidSource;
+  }
 
   async streamAndroid(deviceId: string, response: ServerResponse, options: AndroidStreamOptions = {}): Promise<void> {
     // 同一台设备只允许一条流；不同设备互不影响。
-    await this.androidTeardowns.get(deviceId);
-    if (this.androidStreams.get(deviceId)) {
+    // 若同一客户端页面发起重连或旧连接已失效，先优雅清理旧流再接管，避免重连竞态误报 409。
+    while (true) {
+      while (this.androidTeardowns.has(deviceId)) {
+        await this.androidTeardowns.get(deviceId);
+      }
+      if (response.destroyed || response.writableEnded) return;
+      const existing = this.androidStreams.get(deviceId);
+      if (!existing) break;
+      const sameClient = Boolean(options.clientId && existing.clientId === options.clientId);
+      if (!existing.isAlive() || sameClient) {
+        console.log(`[视频流] ${sameClient ? '同客户端重连' : '旧连接已失效'}，先释放设备 ${deviceId} 的旧流`);
+        await existing.cleanup(sameClient ? '同客户端新连接接管' : '旧连接已失效', true);
+        continue;
+      }
       response.writeHead(409, { 'content-type': 'application/json; charset=utf-8' });
       response.end(JSON.stringify({ error: '该设备实时画面已被另一个连接占用' }));
       return;
     }
 
-    let listener: Server | null = null;
-    let androidServer: ChildProcess | null = null;
-    let videoSocket: Socket | null = null;
-    let reverseCreated = false;
-    let socketName = '';
-    let serverError = '';
+    const backpressureTimeoutMs = options.backpressureTimeoutMs ?? DEFAULT_BACKPRESSURE_TIMEOUT_MS;
+    let source: AndroidVideoSource | null = null;
+    let sourceTeardownPromise: Promise<void> | null = null;
     let closed = false;
     let cleanupPromise: Promise<void> | null = null;
-    const stream: AndroidStream = { cleanup: async () => undefined, teardown: null };
-    const cleanup = async () => {
-      if (cleanupPromise) return cleanupPromise;
+    let backpressureTimer: NodeJS.Timeout | null = null;
+
+    const teardownSource = (): Promise<void> => {
+      if (!source) return Promise.resolve();
+      if (sourceTeardownPromise) return sourceTeardownPromise;
+      const current = source;
+      sourceTeardownPromise = (async () => {
+        current.stream.removeAllListeners('data');
+        current.stream.destroy();
+        await current.teardown().catch(() => undefined);
+      })();
+      return sourceTeardownPromise;
+    };
+
+    const clearBackpressureTimer = () => {
+      if (backpressureTimer) {
+        clearTimeout(backpressureTimer);
+        backpressureTimer = null;
+      }
+    };
+
+    const onDrain = () => {
+      clearBackpressureTimer();
+      if (!closed && source && !source.stream.destroyed) {
+        source.stream.resume();
+      }
+    };
+
+    const stream: AndroidStream = {
+      clientId: options.clientId,
+      isAlive: () => !closed && !response.destroyed && !response.writableEnded,
+      cleanup: async () => undefined,
+      teardown: null,
+    };
+
+    const cleanup = async (reason?: string, forceDestroyResponse = false) => {
+      if (cleanupPromise) {
+        if (forceDestroyResponse && !response.destroyed) response.destroy();
+        await cleanupPromise;
+        await teardownSource();
+        return;
+      }
       closed = true;
+      clearBackpressureTimer();
+      response.off('drain', onDrain);
       if (this.androidStreams.get(deviceId) === stream) this.androidStreams.delete(deviceId);
-      cleanupPromise = (async () => {
-        videoSocket?.destroy();
-        listener?.close();
-        await Promise.all([
-          androidServer ? terminateChild(androidServer) : Promise.resolve(),
-        ]);
-        await terminateDeviceServer(deviceId);
-        if (reverseCreated) {
-          await execute(resolveAdbExecutable(), ['-s', deviceId, 'reverse', '--remove', `localabstract:${socketName}`]).catch(() => undefined);
-        }
-      })().finally(() => {
+      if (reason) {
+        console.log(`[视频流] 释放设备 ${deviceId} 视频流：${reason}`);
+      }
+      // 必须在 response.destroy() 之前创建并登记 cleanupPromise，
+      // 防止 destroy() 同步触发 response close 事件导致重入覆盖 teardown Promise。
+      cleanupPromise = teardownSource().finally(() => {
         if (stream.teardown === cleanupPromise) stream.teardown = null;
         if (this.androidTeardowns.get(deviceId) === cleanupPromise) this.androidTeardowns.delete(deviceId);
       });
       stream.teardown = cleanupPromise;
       this.androidTeardowns.set(deviceId, cleanupPromise);
+      if (forceDestroyResponse && !response.destroyed) {
+        // 背压卡死或被接管时必须直接销毁响应套接字，避免半开连接持续阻塞写入缓冲。
+        response.destroy();
+      }
       return cleanupPromise;
     };
+
     stream.cleanup = cleanup;
     // 在任何异步预检之前占位，避免浏览器的重复媒体请求同时启动两条设备流。
     this.androidStreams.set(deviceId, stream);
-    response.once('close', () => void cleanup());
-    response.once('error', () => void cleanup());
+    response.once('close', () => void cleanup('客户端连接关闭'));
+    response.once('error', () => void cleanup('客户端连接错误'));
 
     try {
-      const serverPath = await findScrcpyServer();
-      assertStreamOpen(closed);
-      console.log(`[视频流] 使用 scrcpy-server：${serverPath}`);
-      const scid = Math.floor(Math.random() * 0x7fffffff).toString(16).padStart(8, '0');
-      socketName = `scrcpy_${scid}`;
-      await execute(resolveAdbExecutable(), ['-s', deviceId, 'push', serverPath, DEVICE_SERVER_PATH]);
-      assertStreamOpen(closed);
-      listener = await createVideoListener();
-      assertStreamOpen(closed);
-      const listenerAddress = listener.address();
-      if (!listenerAddress || typeof listenerAddress === 'string') throw new Error('无法取得 scrcpy 本地监听端口');
-      const firstPacket = acceptWithFirstPacket(listener, () => androidServer, () => serverError);
-      await execute(resolveAdbExecutable(), ['-s', deviceId, 'reverse', `localabstract:${socketName}`, `tcp:${listenerAddress.port}`]);
-      reverseCreated = true;
-      assertStreamOpen(closed);
-      console.log(`[视频流] ADB reverse 已建立：${socketName} → 127.0.0.1:${listenerAddress.port}`);
-      androidServer = spawn(resolveAdbExecutable(), [
-        '-s', deviceId, 'shell', `CLASSPATH=${DEVICE_SERVER_PATH}`, 'app_process', '/',
-        'com.genymobile.scrcpy.Server', SCRCPY_VERSION, `scid=${scid}`, 'log_level=warn',
-        `video_bit_rate=${options.bitRate ?? 4_000_000}`, `max_size=${options.maxSize ?? 1280}`, `max_fps=${options.maxFps ?? 30}`, 'audio=false',
-        // 每秒一个关键帧：避免首帧黑屏后，静止页面长时间没有新关键帧。
-        'video_codec_options=i-frame-interval:int=1',
-        'control=false', 'raw_stream=false', 'send_device_meta=false',
-        'send_codec_meta=false', 'send_frame_meta=true', 'cleanup=false',
-      ], { stdio: ['ignore', 'ignore', 'pipe'] });
-      androidServer.stderr!.on('data', (chunk: Buffer) => { serverError = `${serverError}${chunk.toString()}`.slice(-2000); });
-      videoSocket = await firstPacket;
-      assertStreamOpen(closed);
-      console.log('[视频流] 已收到 Android H.264 首包');
+      source = await this.openAndroidSource(deviceId, options, () => closed || response.destroyed || response.writableEnded);
+      assertStreamOpen(closed || response.destroyed || response.writableEnded);
+
       response.writeHead(200, {
-        'content-type': 'application/vnd.app-step.scrcpy', 'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff', connection: 'keep-alive',
+        'content-type': 'application/vnd.app-step.scrcpy',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        connection: 'keep-alive',
       });
+
       let streamBytes = 0;
-      videoSocket.on('data', (chunk: Buffer) => { streamBytes += chunk.length; });
-      // 保留 scrcpy 的 12 字节帧头，浏览器可直接获得关键帧标志和设备 PTS。
-      videoSocket.pipe(response);
-      videoSocket.resume();
-      androidServer.stderr!.on('data', (chunk: Buffer) => reportStreamError(response, 'scrcpy-server', chunk));
+      response.on('drain', onDrain);
+      // 手动转发并监控背压：如果客户端停止消费且持续超过阈值未 drain，主动判定僵尸流并强制释放设备端编码器。
+      source.stream.on('data', (chunk: Buffer) => {
+        if (closed || response.destroyed || response.writableEnded) {
+          void cleanup('响应已不可写');
+          return;
+        }
+        streamBytes += chunk.length;
+        const canContinue = response.write(chunk);
+        if (!canContinue && source && !source.stream.destroyed) {
+          source.stream.pause();
+          if (!backpressureTimer) {
+            backpressureTimer = setTimeout(() => {
+              backpressureTimer = null;
+              if (closed) return;
+              console.warn(`[视频流] 客户端持续背压超时（${backpressureTimeoutMs}ms），强制断开并释放设备流：${deviceId}`);
+              void cleanup('客户端写背压超时', true);
+            }, backpressureTimeoutMs);
+            backpressureTimer.unref();
+          }
+        }
+      });
+
+      source.onStderr?.((chunk: Buffer) => reportStreamError(response, 'scrcpy-server', chunk));
       response.once('close', () => {
         console.log(`[视频流] 连接关闭：scrcpy 帧流 ${streamBytes} 字节`);
       });
-      videoSocket.once('error', () => void cleanup());
-      androidServer.once('exit', () => { if (!response.writableEnded) response.end(); void cleanup(); });
+      source.stream.once('end', () => {
+        if (!response.writableEnded && !response.destroyed) response.end();
+        void cleanup('视频通道结束');
+      });
+      source.stream.once('close', () => {
+        if (!response.writableEnded && !response.destroyed) response.end();
+        void cleanup('视频通道关闭');
+      });
+      source.stream.once('error', () => {
+        if (!response.destroyed) response.destroy();
+        void cleanup('视频通道错误', true);
+      });
+      source.onExit?.(() => {
+        if (!response.writableEnded && !response.destroyed) response.end();
+        void cleanup('scrcpy-server 进程退出');
+      });
+
+      source.stream.resume();
     } catch (error) {
-      await cleanup();
+      const cancelled = error instanceof StreamCancelledError || closed || response.destroyed;
+      await cleanup(cancelled ? '请求在启动阶段取消' : '启动视频流失败');
+      if (cancelled) return;
       throw error;
     }
   }
@@ -147,16 +247,97 @@ export class VideoStreamManager {
 
   async stopAndroid(deviceId: string): Promise<void> {
     const stream = this.androidStreams.get(deviceId);
-    if (!stream) return;
-    await stream.cleanup();
-    await stream.teardown;
+    if (stream) {
+      await stream.cleanup('主动停止设备视频流', true);
+      await stream.teardown;
+    }
+    while (this.androidTeardowns.has(deviceId)) {
+      await this.androidTeardowns.get(deviceId);
+    }
   }
 
   async close(): Promise<void> {
     await Promise.all([...this.androidStreams.values()].map(async (stream) => {
-      await stream.cleanup();
+      await stream.cleanup('服务关闭释放视频流', true);
       await stream.teardown;
     }));
+  }
+}
+
+async function defaultOpenAndroidSource(
+  deviceId: string,
+  options: AndroidStreamOptions,
+  isClosed: () => boolean,
+): Promise<AndroidVideoSource> {
+  let listener: Server | null = null;
+  let androidServer: ChildProcess | null = null;
+  let videoSocket: Socket | null = null;
+  let reverseCreated = false;
+  let socketName = '';
+  let serverError = '';
+  let tornDown = false;
+
+  const teardown = async () => {
+    if (tornDown) return;
+    tornDown = true;
+    videoSocket?.destroy();
+    listener?.close();
+    await Promise.all([
+      androidServer ? terminateChild(androidServer) : Promise.resolve(),
+    ]);
+    await terminateDeviceServer(deviceId);
+    if (reverseCreated) {
+      await execute(
+        resolveAdbExecutable(),
+        ['-s', deviceId, 'reverse', '--remove', `localabstract:${socketName}`],
+        { timeout: ADB_CLEANUP_TIMEOUT_MS },
+      ).catch(() => undefined);
+    }
+  };
+
+  try {
+    const serverPath = await findScrcpyServer();
+    assertStreamOpen(isClosed());
+    console.log(`[视频流] 使用 scrcpy-server：${serverPath}`);
+    const scid = Math.floor(Math.random() * 0x7fffffff).toString(16).padStart(8, '0');
+    socketName = `scrcpy_${scid}`;
+    await execute(resolveAdbExecutable(), ['-s', deviceId, 'push', serverPath, DEVICE_SERVER_PATH], { timeout: ADB_PUSH_TIMEOUT_MS });
+    assertStreamOpen(isClosed());
+    listener = await createVideoListener();
+    assertStreamOpen(isClosed());
+    const listenerAddress = listener.address();
+    if (!listenerAddress || typeof listenerAddress === 'string') throw new Error('无法取得 scrcpy 本地监听端口');
+    const firstPacket = acceptWithFirstPacket(listener, () => androidServer, () => serverError);
+    await execute(
+      resolveAdbExecutable(),
+      ['-s', deviceId, 'reverse', `localabstract:${socketName}`, `tcp:${listenerAddress.port}`],
+      { timeout: ADB_CONTROL_TIMEOUT_MS },
+    );
+    reverseCreated = true;
+    assertStreamOpen(isClosed());
+    console.log(`[视频流] ADB reverse 已建立：${socketName} → 127.0.0.1:${listenerAddress.port}`);
+    androidServer = spawn(resolveAdbExecutable(), [
+      '-s', deviceId, 'shell', `CLASSPATH=${DEVICE_SERVER_PATH}`, 'app_process', '/',
+      'com.genymobile.scrcpy.Server', SCRCPY_VERSION, `scid=${scid}`, 'log_level=warn',
+      `video_bit_rate=${options.bitRate ?? 4_000_000}`, `max_size=${options.maxSize ?? 1280}`, `max_fps=${options.maxFps ?? 30}`, 'audio=false',
+      // 每秒一个关键帧：避免首帧黑屏后，静止页面长时间没有新关键帧。
+      'video_codec_options=i-frame-interval:int=1',
+      'control=false', 'raw_stream=false', 'send_device_meta=false',
+      'send_codec_meta=false', 'send_frame_meta=true', 'cleanup=false',
+    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    androidServer.stderr!.on('data', (chunk: Buffer) => { serverError = `${serverError}${chunk.toString()}`.slice(-2000); });
+    videoSocket = await firstPacket;
+    assertStreamOpen(isClosed());
+    console.log('[视频流] 已收到 Android H.264 首包');
+    return {
+      stream: videoSocket,
+      onStderr: (handler) => { androidServer?.stderr?.on('data', handler); },
+      onExit: (handler) => { androidServer?.once('exit', handler); },
+      teardown,
+    };
+  } catch (error) {
+    await teardown();
+    throw error;
   }
 }
 
@@ -189,6 +370,7 @@ function createVideoListener(): Promise<Server> {
     });
   });
 }
+
 function acceptWithFirstPacket(listener: Server, getServerProcess: () => ChildProcess | null, getError: () => string): Promise<Socket> {
   return new Promise((resolveReady, reject) => {
     let settled = false;
@@ -228,14 +410,22 @@ function acceptWithFirstPacket(listener: Server, getServerProcess: () => ChildPr
     watchServer();
   });
 }
+
 function reportStreamError(response: ServerResponse, processName: string, chunk: Buffer): void {
   const detail = chunk.toString().trim();
   if (!detail) return;
   console.error(`[视频流] ${processName}：${detail}`);
-  if (!response.writableEnded) response.addTrailers({ 'x-stream-error': encodeURIComponent(`${processName}: ${detail.slice(-400)}`) });
+  if (!response.writableEnded && !response.destroyed) {
+    try {
+      response.addTrailers({ 'x-stream-error': encodeURIComponent(`${processName}: ${detail.slice(-400)}`) });
+    } catch {
+      // 响应已关闭或不支持 trailer 时忽略。
+    }
+  }
 }
+
 async function exists(path: string): Promise<boolean> { try { await access(path); return true; } catch { return false; } }
-function assertStreamOpen(closed: boolean): void { if (closed) throw new Error('Android 视频请求已取消'); }
+function assertStreamOpen(closed: boolean): void { if (closed) throw new StreamCancelledError(); }
 
 async function terminateChild(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
@@ -246,6 +436,11 @@ async function terminateChild(child: ChildProcess): Promise<void> {
     if (!child.kill('SIGTERM')) { clearTimeout(forceTimer); resolveTermination(); }
   });
 }
+
 async function terminateDeviceServer(deviceId: string): Promise<void> {
-  await execute(resolveAdbExecutable(), ['-s', deviceId, 'shell', 'pkill', '-f', DEVICE_SERVER_PATH]).catch(() => undefined);
+  await execute(
+    resolveAdbExecutable(),
+    ['-s', deviceId, 'shell', 'pkill', '-f', DEVICE_SERVER_PATH],
+    { timeout: ADB_CLEANUP_TIMEOUT_MS },
+  ).catch(() => undefined);
 }
