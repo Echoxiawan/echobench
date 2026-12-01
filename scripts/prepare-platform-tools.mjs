@@ -70,20 +70,30 @@ try {
 
 async function extractZip(archive, destination) {
   if (process.platform === 'win32') {
-    await execute('powershell.exe', [
+    // 清理从 pwsh 继承的 PSModulePath，并直接调用 .NET ZipFile.ExtractToDirectory（2 参数重载），
+    // 避免 Windows PowerShell 5.1 误加载 PowerShell 7 的 Microsoft.PowerShell.Archive 模块导致重载不匹配。
+    const env = { ...process.env, ECHOBENCH_ZIP: archive, ECHOBENCH_EXTRACT: destination };
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === 'psmodulepath') delete env[key];
+    }
+    await executeWithEnv('powershell.exe', [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      'Expand-Archive -LiteralPath $env:ECHOBENCH_ZIP -DestinationPath $env:ECHOBENCH_EXTRACT -Force',
-    ], { ECHOBENCH_ZIP: archive, ECHOBENCH_EXTRACT: destination });
+      "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:ECHOBENCH_ZIP, $env:ECHOBENCH_EXTRACT)",
+    ], env);
     return;
   }
   await execute('unzip', ['-q', archive, '-d', destination]);
 }
 
 function execute(file, args, extraEnv = {}) {
+  return executeWithEnv(file, args, { ...process.env, ...extraEnv });
+}
+
+function executeWithEnv(file, args, env) {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(file, args, { stdio: 'inherit', env: { ...process.env, ...extraEnv } });
+    const child = spawn(file, args, { stdio: 'inherit', env });
     child.once('error', reject);
     child.once('exit', (code) => {
       if (code === 0) resolvePromise();
