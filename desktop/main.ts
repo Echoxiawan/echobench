@@ -1,9 +1,9 @@
-import { app, BrowserWindow, dialog, Menu, shell, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, Menu, net, shell, type MenuItemConstructorOptions, type MessageBoxOptions } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, readdirSync, type WriteStream } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, delimiter } from 'node:path';
-import { fetchLatestGitHubRelease, pickDownloadUrl } from '../electron/update.js';
+import { fetchLatestGitHubRelease, isNewerVersion, isPrerelease, pickDownloadUrl, type FetchLike } from '../electron/update.js';
 import { normalizeLocale, translate, type Locale } from '../src/messages.js';
 
 const APP_PORT = 4710;
@@ -211,36 +211,55 @@ function createWindow(): void {
   });
 }
 
+function logMain(message: string): void {
+  const line = `[desktop] ${new Date().toISOString()} ${message}`;
+  console.log(line);
+  if (serverLog && !serverLog.destroyed) {
+    serverLog.write(`${line}\n`);
+  }
+}
+
+/**
+ * 优先走 Electron net.fetch（Chromium 网络栈），自动继承 Windows / macOS 系统代理、PAC 与系统证书；
+ * 仅在 Chromium 网络栈报错时回退到 Node 全局 fetch，避免代理环境下无法访问 GitHub。
+ */
+const desktopFetch: FetchLike = async (input, init) => {
+  try {
+    return await net.fetch(String(input), init);
+  } catch (netError) {
+    logMain(`系统网络栈请求失败，回退直连：${String(input)}（${netError instanceof Error ? netError.message : String(netError)}）`);
+    return fetch(input, init);
+  }
+};
+
+function showDialog(options: MessageBoxOptions) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    return dialog.showMessageBox(mainWindow, options);
+  }
+  return dialog.showMessageBox(options);
+}
+
 async function checkForUpdates(manual = false): Promise<void> {
   // 开发模式不自动联网，但保留手动检查入口，便于验证 Releases 和弹窗流程。
   if (!app.isPackaged && !manual) return;
   await checkGitHubRelease(manual);
 }
 
-function versionParts(value: string): number[] {
-  return value.replace(/^v/, '').split(/[.+-]/).slice(0, 3).map((part) => Number.parseInt(part, 10) || 0);
-}
-
-function isNewerVersion(candidate: string, current: string): boolean {
-  const next = versionParts(candidate);
-  const now = versionParts(current);
-  for (let index = 0; index < 3; index += 1) {
-    if (next[index] !== now[index]) return next[index] > now[index];
-  }
-  return false;
-}
-
 async function checkGitHubRelease(manual: boolean): Promise<void> {
+  const currentVersion = app.getVersion();
   try {
-    const release = await fetchLatestGitHubRelease();
-    const latest = release.tagName?.replace(/^v/, '') ?? '';
-    if (latest && isNewerVersion(latest, app.getVersion())) {
+    const release = await fetchLatestGitHubRelease(desktopFetch, {
+      includePrerelease: isPrerelease(currentVersion),
+    });
+    const latest = release.tagName?.replace(/^v/i, '') ?? '';
+    logMain(`更新检查完成：当前 ${currentVersion}，远端最新 ${latest || '未知'}（manual=${manual}）`);
+    if (latest && isNewerVersion(latest, currentVersion)) {
       const notes = (release.body ?? '').trim().slice(0, 4000);
       const downloadUrl = pickDownloadUrl(release.assets ?? []) ?? release.htmlUrl ?? RELEASE_URL;
-      const result = await dialog.showMessageBox({
+      const result = await showDialog({
         type: 'info',
         title: tr('发现新版本'),
-        message: tr('EchoBench {version} 可用（当前 {current}）', { version: latest, current: app.getVersion() }),
+        message: tr('EchoBench {version} 可用（当前 {current}）', { version: latest, current: currentVersion }),
         detail: `${tr('请从 GitHub Releases 下载安装。')}\n\n${notes || tr('查看发布页了解更新内容。')}\n\n${tr('下载地址：')}${downloadUrl}`,
         buttons: [tr('打开下载页'), tr('稍后')],
         defaultId: 0,
@@ -248,7 +267,7 @@ async function checkGitHubRelease(manual: boolean): Promise<void> {
       });
       if (result.response === 0) void shell.openExternal(downloadUrl);
     } else if (manual) {
-      await dialog.showMessageBox({
+      await showDialog({
         type: 'info',
         title: tr('检查更新'),
         message: tr('当前已经是最新版本。'),
@@ -256,12 +275,14 @@ async function checkGitHubRelease(manual: boolean): Promise<void> {
       });
     }
   } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    logMain(`更新检查失败（manual=${manual}）：${detail}`);
     if (manual) {
-      await dialog.showMessageBox({
+      await showDialog({
         type: 'error',
         title: tr('检查更新失败'),
         message: tr('暂时无法检查更新。'),
-        detail: `${error instanceof Error ? error.message : String(error)}\n\n${tr('发布页：')}${RELEASE_URL}`,
+        detail: `${detail}\n\n${tr('发布页：')}${RELEASE_URL}`,
       });
     }
   }
