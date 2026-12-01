@@ -10,6 +10,7 @@ const DEFAULT_MAX_DECODER_RECOVERIES = 2;
 const DEFAULT_DECODER_RECOVERY_WINDOW_MS = 10_000;
 
 export type VideoStreamStatus = 'idle' | 'loading' | 'playing' | 'failed';
+export type DecoderAccelerationMode = HardwareAcceleration;
 
 export interface DecodedFrameLike {
   displayWidth: number;
@@ -34,13 +35,15 @@ export interface AndroidVideoStreamOptions {
   src: string;
   nonce: number;
   clientId: string;
-  onFrame: (frame: DecodedFrameLike) => void;
+  onFrame: (frame: DecodedFrameLike, meta: { codec: string; hardwareAcceleration: DecoderAccelerationMode }) => void;
   onStatus: (status: VideoStreamStatus) => void;
   onError: (cause: unknown) => void;
   onRecovered?: () => void;
+  onFallbackNeeded?: (cause: unknown) => void;
   fetchImpl?: typeof fetch;
   createDecoder?: (init: VideoDecoderInitLike) => VideoDecoderLike;
   createEncodedChunk?: (init: EncodedVideoChunkInit) => EncodedVideoChunk;
+  hardwareAccelerationOrder?: DecoderAccelerationMode[];
   reconnectDelaysMs?: number[];
   maxDecoderRecoveries?: number;
   decoderRecoveryWindowMs?: number;
@@ -48,6 +51,8 @@ export interface AndroidVideoStreamOptions {
 
 export interface AndroidVideoStreamHandle {
   dispose: () => void;
+  /** 当外层检测到当前解码模式持续输出黑帧时，尝试切换到下一个加速模式重建解码器。 */
+  reportBlackFrame: () => boolean;
 }
 
 class StreamHttpError extends Error {
@@ -79,6 +84,60 @@ export function buildAndroidStreamUrl(src: string, nonce: number, clientId: stri
   return `${src}${separator}${params.toString()}`;
 }
 
+/**
+ * 按运行环境选择 WebCodecs H.264 硬件加速优先级：
+ * - Electron 官方构建不含 FFmpeg 软件 H.264 解码器，在 Windows 下强制 prefer-software 极易失败，
+ *   因此优先使用 no-preference（交由 Media Foundation / VideoToolbox 自动选择），失败再回退。
+ * - Chrome / Edge 浏览器内置完整软件 H.264 解码器，保留 prefer-software 优先以规避部分显卡驱动黑帧，
+ *   失败时同样自动切换到 no-preference / prefer-hardware。
+ */
+export function defaultHardwareAccelerationOrder(userAgent?: string): DecoderAccelerationMode[] {
+  const ua = userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  if (/Electron\//i.test(ua)) {
+    return ['no-preference', 'prefer-hardware', 'prefer-software'];
+  }
+  return ['prefer-software', 'no-preference', 'prefer-hardware'];
+}
+
+/**
+ * 从 H.264 Annex-B 字节流（scrcpy CONFIG 包）中的 SPS NAL unit 提取精确 avc1.PPCCLL 编码字符串。
+ * 避免不同设备输出 Main / High Profile 时，写死 Baseline 字符串导致部分系统解码器拒绝解码。
+ */
+export function extractAvcCodecFromAnnexB(data: Uint8Array): string | null {
+  let offset = 0;
+  while (offset + 4 < data.byteLength) {
+    let startCodeLen = 0;
+    if (data[offset] === 0 && data[offset + 1] === 0 && data[offset + 2] === 1) {
+      startCodeLen = 3;
+    } else if (
+      offset + 3 < data.byteLength
+      && data[offset] === 0
+      && data[offset + 1] === 0
+      && data[offset + 2] === 0
+      && data[offset + 3] === 1
+    ) {
+      startCodeLen = 4;
+    }
+    if (startCodeLen === 0) {
+      offset += 1;
+      continue;
+    }
+    const nalStart = offset + startCodeLen;
+    if (nalStart + 3 >= data.byteLength) break;
+    const nalType = data[nalStart] & 0x1f;
+    if (nalType === 7) {
+      const profile = data[nalStart + 1];
+      const constraints = data[nalStart + 2];
+      const level = data[nalStart + 3];
+      if (profile > 0 && level > 0) {
+        return `avc1.${toHexByte(profile)}${toHexByte(constraints)}${toHexByte(level)}`;
+      }
+    }
+    offset = nalStart + 1;
+  }
+  return null;
+}
+
 export function concatenateBytes(left: Uint8Array, right: Uint8Array): Uint8Array {
   if (left.byteLength === 0) return right;
   if (right.byteLength === 0) return left;
@@ -91,7 +150,7 @@ export function concatenateBytes(left: Uint8Array, right: Uint8Array): Uint8Arra
 /**
  * 启动 Android scrcpy H.264 实时视频流消费与 WebCodecs 解码循环。
  * 保证任何异常路径都会强制 abort HTTP 连接、cancel reader 并关闭 VideoDecoder，
- * 支持单流内解码器重建自愈以及流级指数退避自动重连。
+ * 支持 SPS 动态 codec 适配、多硬件加速模式自动降级切换、单流内解码器重建自愈以及指数退避重连。
  */
 export function startAndroidVideoStream(options: AndroidVideoStreamOptions): AndroidVideoStreamHandle {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
@@ -100,11 +159,14 @@ export function startAndroidVideoStream(options: AndroidVideoStreamOptions): And
   const reconnectDelaysMs = options.reconnectDelaysMs ?? DEFAULT_RECONNECT_DELAYS_MS;
   const maxDecoderRecoveries = options.maxDecoderRecoveries ?? DEFAULT_MAX_DECODER_RECOVERIES;
   const decoderRecoveryWindowMs = options.decoderRecoveryWindowMs ?? DEFAULT_DECODER_RECOVERY_WINDOW_MS;
+  const accelerationOrder = dedupeModes(options.hardwareAccelerationOrder ?? defaultHardwareAccelerationOrder());
 
   let disposed = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectAttempt = 0;
+  let modeIndex = 0;
   let activeCleanup: (() => void) | null = null;
+  let activeSwitchModeForBlackFrame: (() => boolean) | null = null;
 
   const clearReconnectTimer = () => {
     if (reconnectTimer !== null) {
@@ -132,10 +194,14 @@ export function startAndroidVideoStream(options: AndroidVideoStreamOptions): And
     let fatalCause: unknown = null;
     let pending = new Uint8Array(0);
     let codecConfig = new Uint8Array(0);
+    let activeCodec = ANDROID_VIDEO_CODEC;
     let basePts: bigint | null = null;
     let lastTimestamp = -1;
     let receivedKeyFrame = false;
+    let currentModeProducedFrame = false;
     let decoderErrorTimestamps: number[] = [];
+
+    const currentMode = (): DecoderAccelerationMode => accelerationOrder[modeIndex] ?? 'no-preference';
 
     const cleanupAttempt = () => {
       const firstCleanup = !attemptClosed;
@@ -162,13 +228,16 @@ export function startAndroidVideoStream(options: AndroidVideoStreamOptions): And
     };
 
     const configureNewDecoder = (): VideoDecoderLike => {
+      const mode = currentMode();
+      const codec = activeCodec;
       const next = createDecoder({
         output: (frame) => {
           try {
             if (!disposed && !attemptClosed) {
               // 稳定出画后清零重连计数，确保后续长时间运行遇到抖动仍可自动恢复。
               reconnectAttempt = 0;
-              options.onFrame(frame);
+              currentModeProducedFrame = true;
+              options.onFrame(frame, { codec, hardwareAcceleration: mode });
             }
           } finally {
             frame.close();
@@ -179,12 +248,32 @@ export function startAndroidVideoStream(options: AndroidVideoStreamOptions): And
         },
       });
       next.configure({
-        codec: ANDROID_VIDEO_CODEC,
+        codec,
         optimizeForLatency: true,
-        hardwareAcceleration: 'prefer-software',
+        hardwareAcceleration: mode,
       });
       return next;
     };
+
+    const switchToNextAccelerationMode = (): boolean => {
+      if (disposed || attemptClosed) return false;
+      if (modeIndex + 1 >= accelerationOrder.length) return false;
+      modeIndex += 1;
+      currentModeProducedFrame = false;
+      decoderErrorTimestamps = [];
+      receivedKeyFrame = false;
+      closeDecoderSafely(decoder);
+      decoder = null;
+      try {
+        decoder = configureNewDecoder();
+        return true;
+      } catch {
+        // 当前候选模式 configure 同步失败时继续尝试后续模式。
+        return switchToNextAccelerationMode();
+      }
+    };
+
+    activeSwitchModeForBlackFrame = () => switchToNextAccelerationMode();
 
     const handleDecoderError = (failedDecoder: VideoDecoderLike, cause: unknown) => {
       if (disposed || attemptClosed) return;
@@ -195,6 +284,11 @@ export function startAndroidVideoStream(options: AndroidVideoStreamOptions): And
       }
       closeDecoderSafely(failedDecoder);
       decoder = null;
+
+      // 当前加速模式从未成功出帧时，优先切换到下一个加速模式（如 prefer-software -> no-preference -> prefer-hardware）。
+      if (!currentModeProducedFrame && switchToNextAccelerationMode()) {
+        return;
+      }
 
       const now = Date.now();
       decoderErrorTimestamps = decoderErrorTimestamps.filter((at) => now - at <= decoderRecoveryWindowMs);
@@ -207,12 +301,18 @@ export function startAndroidVideoStream(options: AndroidVideoStreamOptions): And
           decoder = configureNewDecoder();
           return;
         } catch (rebuildCause) {
+          if (switchToNextAccelerationMode()) return;
           abortAttemptWithFailure(rebuildCause);
           return;
         }
       }
 
-      // 短时间内连续解码失败，强制断开当前流并交给外层重连流程处理。
+      // 同模式多次失败后，如果还有未尝试的加速模式，再降级切换一次。
+      if (switchToNextAccelerationMode()) {
+        return;
+      }
+
+      // 所有可用模式均失败，强制断开当前流并交给外层重连或降级流程处理。
       abortAttemptWithFailure(cause);
     };
 
@@ -232,15 +332,41 @@ export function startAndroidVideoStream(options: AndroidVideoStreamOptions): And
       if (disposed || attemptClosed) return;
       if ((flagsAndPts & SCRCPY_PACKET_FLAG_CONFIG) !== 0n) {
         codecConfig = payload.slice();
-        // SPS/PPS 配置变更（如旋屏或分辨率切换）后，等待伴随新配置的关键帧再继续解码。
+        // SPS/PPS 配置变更（如首帧初始化、旋屏或分辨率切换）后，同步真实 codec 字符串并等待伴随新配置的关键帧。
         receivedKeyFrame = false;
+        const detectedCodec = extractAvcCodecFromAnnexB(codecConfig);
+        if (detectedCodec && detectedCodec !== activeCodec) {
+          activeCodec = detectedCodec;
+          closeDecoderSafely(decoder);
+          decoder = null;
+          try {
+            decoder = configureNewDecoder();
+          } catch (configCause) {
+            if (!switchToNextAccelerationMode()) {
+              // 若真实 codec 字符串不被接受，回退默认 codec 重试一次。
+              activeCodec = ANDROID_VIDEO_CODEC;
+              try {
+                decoder = configureNewDecoder();
+              } catch {
+                abortAttemptWithFailure(configCause);
+              }
+            }
+          }
+        }
         return;
       }
 
       const keyFrame = (flagsAndPts & SCRCPY_PACKET_FLAG_KEY_FRAME) !== 0n;
       if (!receivedKeyFrame && !keyFrame) return;
 
-      const activeDecoder = ensureDecoder();
+      let activeDecoder: VideoDecoderLike | null;
+      try {
+        activeDecoder = ensureDecoder();
+      } catch (initCause) {
+        if (switchToNextAccelerationMode()) return;
+        abortAttemptWithFailure(initCause);
+        return;
+      }
       if (!activeDecoder || activeDecoder.state !== 'configured') return;
 
       if (!keyFrame && activeDecoder.decodeQueueSize > 2) {
@@ -285,7 +411,11 @@ export function startAndroidVideoStream(options: AndroidVideoStreamOptions): And
 
     let failure: unknown = null;
     try {
-      decoder = configureNewDecoder();
+      try {
+        decoder = configureNewDecoder();
+      } catch (initCause) {
+        if (!switchToNextAccelerationMode()) throw initCause;
+      }
       const url = buildAndroidStreamUrl(options.src, options.nonce, options.clientId, attemptIndex);
       const response = await fetchImpl(url, { signal: controller.signal, cache: 'no-store' });
       if (disposed || attemptClosed) {
@@ -322,6 +452,7 @@ export function startAndroidVideoStream(options: AndroidVideoStreamOptions): And
       // 无论成功退出、EOF 还是异常抛出，都强制执行完整清理，彻底杜绝流泄漏。
       cleanupAttempt();
       if (activeCleanup === cleanupAttempt) activeCleanup = null;
+      activeSwitchModeForBlackFrame = null;
     }
 
     if (disposed || failure === null) return;
@@ -342,6 +473,9 @@ export function startAndroidVideoStream(options: AndroidVideoStreamOptions): And
 
     options.onStatus('failed');
     options.onError(failure);
+    if (!nonRetryable) {
+      options.onFallbackNeeded?.(failure);
+    }
   };
 
   void runAttempt(0);
@@ -351,10 +485,24 @@ export function startAndroidVideoStream(options: AndroidVideoStreamOptions): And
       if (disposed) return;
       disposed = true;
       clearReconnectTimer();
+      activeSwitchModeForBlackFrame = null;
       activeCleanup?.();
       activeCleanup = null;
     },
+    reportBlackFrame: () => {
+      if (disposed || !activeSwitchModeForBlackFrame) return false;
+      return activeSwitchModeForBlackFrame();
+    },
   };
+}
+
+function dedupeModes(modes: DecoderAccelerationMode[]): DecoderAccelerationMode[] {
+  const unique = [...new Set(modes)];
+  return unique.length > 0 ? unique : ['no-preference'];
+}
+
+function toHexByte(value: number): string {
+  return value.toString(16).toUpperCase().padStart(2, '0');
 }
 
 function isAbortError(cause: unknown): boolean {

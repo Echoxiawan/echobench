@@ -66,6 +66,7 @@ input::placeholder { color: #555d51; }
 .phone img, .phone video, .phone canvas { width: 100%; height: 100%; display: block; object-fit: fill; user-select: none; background: #050605; }
 .phone .android-video-decoder { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
 .phone .android-video-canvas { position: absolute; inset: 0; }
+.video-fallback-badge { position: absolute; z-index: 4; left: 8px; right: 8px; bottom: 10px; padding: 5px 8px; border: 1px solid #7a5b33; border-radius: 6px; background: #14100ae6; color: #f0c48a; font-size: 10px; line-height: 1.35; text-align: center; pointer-events: none; }
 .touch-layer { position: absolute; z-index: 3; inset: 0; cursor: grab; touch-action: none; }
 .touch-layer:active { cursor: grabbing; }
 .stream-state { position: absolute; z-index: 4; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 20px; text-align: center; color: #aab3a4; background: #0a0c09d9; font-size: 10px; pointer-events: none; }

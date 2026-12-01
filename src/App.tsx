@@ -44,6 +44,7 @@ export function App() {
   const [initialShot, setInitialShot] = useState<string | null>(null);
   const [streamNonce, setStreamNonce] = useState(0);
   const [streamStatus, setStreamStatus] = useState<'idle' | 'loading' | 'playing' | 'failed'>('idle');
+  const lastRefreshAtRef = useRef(0);
   const [steps, setSteps] = useState<Step[]>([]);
   const [projectName, setProjectName] = useState(() => t('应用操作录制'));
   const [selected, setSelected] = useState<number | null>(null);
@@ -133,18 +134,34 @@ export function App() {
     catch (cause) { setError(errorText(locale, cause)); }
     finally { if (manual) setDiscoveringDevices(false); }
   }, []);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (event?: React.MouseEvent<HTMLButtonElement>) => {
+    event?.currentTarget.blur();
     if (!session) return;
-    try {
-      setError('');
-      const shot = await window.studio.screenshot().catch(() => null);
-      if (shot) setInitialShot(shot);
-      if (session.video === 'none') { setStreamStatus('playing'); return; }
-      await window.studio.refreshSource();
-      setStreamStatus('loading');
-      setStreamNonce((value) => value + 1);
+    if (session.video === 'none') {
+      try {
+        setError('');
+        const shot = await window.studio.screenshot().catch(() => null);
+        if (shot) setInitialShot(shot);
+        setStreamStatus('playing');
+      } catch (cause) {
+        setError(errorText(locale, cause));
+      }
+      return;
     }
-    catch (cause) { setError(errorText(locale, cause)); }
+    // 防止用户连点或慢请求返回堆积，导致短时间内连续递增 nonce 反复销毁重建视频流。
+    const now = Date.now();
+    if (now - lastRefreshAtRef.current < 800) return;
+    lastRefreshAtRef.current = now;
+    setError('');
+    setStreamStatus('loading');
+    setStreamNonce((value) => {
+      const next = value + 1;
+      console.info(`[AndroidVideo] 手动触发重连画面：nonce=${next}`);
+      return next;
+    });
+    // 首屏底图与控件树改为后台异步刷新，绝不阻塞视频重连，也不再因 10 秒级 getPageSource 引发延迟触发。
+    void window.studio.screenshot().then((shot) => { if (shot) setInitialShot(shot); }).catch(() => undefined);
+    void window.studio.refreshSource().catch(() => undefined);
   }, [session, locale]);
 
   useEffect(() => {
@@ -1212,7 +1229,7 @@ export function App() {
             {session.video === 'none'
               ? initialShot ? <img className="static-mirror" src={`data:image/png;base64,${initialShot}`} alt={t('附加会话截图')} draggable={false} /> : <div className="static-mirror-empty"><RefreshCw /><span>{t('附加会话暂无截图')}</span><button onClick={() => void refresh()} disabled={Boolean(busy)}>{t('刷新截图')}</button></div>
               : session.platform === 'android'
-                ? <AndroidVideo key={`android-${streamNonce}`} nonce={streamNonce} initialShot={initialShot} setStreamStatus={setStreamStatus} setError={setError} />
+                ? <AndroidVideo nonce={streamNonce} initialShot={initialShot} setStreamStatus={setStreamStatus} setError={setError} />
                 : <IosVideo key={`ios-${streamNonce}`} nonce={streamNonce} setStreamStatus={setStreamStatus} setError={setError} />}
             <div className={`touch-layer ${picking ? 'picking' : ''}`} onClick={tapScreen} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag} />
             {picked?.target.bounds && <div className="pick-box" style={{ left: `${picked.target.bounds.x / session.width * 100}%`, top: `${picked.target.bounds.y / session.height * 100}%`, width: `${picked.target.bounds.width / session.width * 100}%`, height: `${picked.target.bounds.height / session.height * 100}%` }} />}
@@ -2383,6 +2400,7 @@ const AndroidVideo = ({ nonce, src = '/api/video/android', initialShot, screensh
   const { locale, t } = useI18n();
   const localRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [fallbackMode, setFallbackMode] = useState(false);
   const initialShotRef = useRef(initialShot);
   const screenshotRef = useRef(screenshot);
   const localeRef = useRef(locale);
@@ -2395,15 +2413,24 @@ const AndroidVideo = ({ nonce, src = '/api/video/android', initialShot, screensh
   useEffect(() => {
     const video = localRef.current;
     if (!video) return;
-    if (!('VideoDecoder' in window)) {
-      setStreamStatus('failed');
-      setError(tRef.current('当前浏览器不支持 WebCodecs，请使用最新版 Chrome 或 Edge'));
-      return;
-    }
+    setFallbackMode(false);
 
     let disposed = false;
     let initialScreenshot: HTMLImageElement | null = null;
     let videoVisible = false;
+    let streamFailed = false;
+    let blackFrameCount = 0;
+    let blackFrameSince = 0;
+    let blackFrameTimer: number | null = null;
+    let fallbackTimer: number | null = null;
+    let fallbackActive = false;
+
+    const clearBlackFrameTimer = () => {
+      if (blackFrameTimer !== null) {
+        window.clearTimeout(blackFrameTimer);
+        blackFrameTimer = null;
+      }
+    };
 
     const drawToCanvas = (source: CanvasImageSource, width: number, height: number) => {
       const canvas = canvasRef.current;
@@ -2414,6 +2441,12 @@ const AndroidVideo = ({ nonce, src = '/api/video/android', initialShot, screensh
       context.drawImage(source, 0, 0, width, height);
       return true;
     };
+    const drawBase64Shot = (shot: string) => new Promise<HTMLImageElement>((resolveImage, rejectImage) => {
+      const image = new Image();
+      image.onload = () => resolveImage(image);
+      image.onerror = () => rejectImage(new Error('截图解码失败'));
+      image.src = `data:image/png;base64,${shot}`;
+    });
     const canvasIsBlack = () => {
       const canvas = canvasRef.current;
       if (!canvas || canvas.width === 0 || canvas.height === 0) return true;
@@ -2428,58 +2461,113 @@ const AndroidVideo = ({ nonce, src = '/api/video/android', initialShot, screensh
       for (let offset = 0; offset < pixels.length; offset += 4) sum += pixels[offset] + pixels[offset + 1] + pixels[offset + 2];
       return sum / (16 * 16 * 3) < 8;
     };
+    const fetchScreenshot = () => (screenshotRef.current ? screenshotRef.current() : window.studio.screenshot());
     const loadInitialScreenshot = async () => {
       try {
-        const shot = initialShotRef.current ?? await (screenshotRef.current ? screenshotRef.current() : window.studio.screenshot());
-        if (disposed) return;
-        const image = new Image();
-        image.onload = () => {
-          if (disposed || videoVisible) return;
-          initialScreenshot = image;
-          if (canvasIsBlack()) {
-            drawToCanvas(image, image.naturalWidth, image.naturalHeight);
-            setStreamStatus('playing');
-          } else {
-            videoVisible = true;
-            setStreamStatus('playing');
-          }
-        };
-        image.src = `data:image/png;base64,${shot}`;
+        const shot = initialShotRef.current ?? await fetchScreenshot();
+        if (disposed || videoVisible || fallbackActive) return;
+        const image = await drawBase64Shot(shot);
+        if (disposed || videoVisible || fallbackActive) return;
+        initialScreenshot = image;
+        // 仅作为首屏底图绘制，绝不提前把状态伪装为 playing，避免掩盖推流或解码失败。
+        if (canvasIsBlack()) {
+          drawToCanvas(image, image.naturalWidth, image.naturalHeight);
+        }
       } catch {
         // 实时帧会继续到达，首屏截图失败不终止视频。
       }
     };
-    const guardScreenshot = () => {
-      if (!initialScreenshot || videoVisible) return;
-      // 实时流稳定出画前，持续用截图覆盖黑帧，避免连接后黑屏等待。
-      if (canvasIsBlack()) {
-        drawToCanvas(initialScreenshot, initialScreenshot.naturalWidth, initialScreenshot.naturalHeight);
-        setStreamStatus('playing');
-      } else {
-        videoVisible = true;
-        setStreamStatus('playing');
-      }
+    const startFallbackPolling = () => {
+      if (disposed || fallbackActive) return;
+      fallbackActive = true;
+      setFallbackMode(true);
+      const tick = async () => {
+        if (disposed || !fallbackActive) return;
+        try {
+          const shot = await fetchScreenshot();
+          if (disposed || !fallbackActive) return;
+          const image = await drawBase64Shot(shot);
+          if (disposed || !fallbackActive) return;
+          drawToCanvas(image, image.naturalWidth, image.naturalHeight);
+          setStreamStatus('playing');
+        } catch {
+          // 单次截图失败不中断轮询，下次继续重试。
+        }
+        if (!disposed && fallbackActive) {
+          fallbackTimer = window.setTimeout(() => { void tick(); }, 650);
+        }
+      };
+      void tick();
     };
+
+    if (!('VideoDecoder' in window)) {
+      setError(tRef.current('当前浏览器不支持 WebCodecs，请使用最新版 Chrome 或 Edge'));
+      startFallbackPolling();
+      return () => {
+        disposed = true;
+        fallbackActive = false;
+        if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+      };
+    }
 
     const stream = startAndroidVideoStream({
       src,
       nonce,
       clientId: STREAM_CLIENT_ID,
       onFrame: (frame) => {
-        if (disposed) return;
+        if (disposed || fallbackActive) return;
         drawToCanvas(frame as unknown as CanvasImageSource, frame.displayWidth, frame.displayHeight);
         if (!videoVisible) {
-          guardScreenshot();
-          if (!initialScreenshot) {
-            videoVisible = true;
-            setStreamStatus('playing');
+          if (canvasIsBlack()) {
+            const now = Date.now();
+            if (blackFrameCount === 0) blackFrameSince = now;
+            blackFrameCount += 1;
+            if (initialScreenshot) {
+              drawToCanvas(initialScreenshot, initialScreenshot.naturalWidth, initialScreenshot.naturalHeight);
+            }
+            const handlePersistentBlack = () => {
+              clearBlackFrameTimer();
+              if (disposed || fallbackActive || videoVisible) return;
+              blackFrameCount = 0;
+              blackFrameSince = 0;
+              // 先尝试切换下一个硬件加速模式；若无更多模式则认为页面本身即暗屏，直接放行实时流。
+              if (!stream.reportBlackFrame()) {
+                videoVisible = true;
+                setStreamStatus('playing');
+              }
+            };
+            if (blackFrameCount >= 6 && now - blackFrameSince >= 1200) {
+              handlePersistentBlack();
+            } else if (blackFrameTimer === null) {
+              // 静态暗屏场景下 scrcpy 仅产出首帧便静默，1.5s 后兜底放行，避免永久停留在 loading 遮罩。
+              blackFrameTimer = window.setTimeout(handlePersistentBlack, 1500);
+            }
+            return;
           }
-        } else {
+          clearBlackFrameTimer();
+          blackFrameCount = 0;
+          blackFrameSince = 0;
+          videoVisible = true;
+          streamFailed = false;
           setStreamStatus('playing');
+          return;
         }
+        clearBlackFrameTimer();
+        streamFailed = false;
+        setStreamStatus('playing');
       },
       onStatus: (status) => {
-        if (!disposed) setStreamStatus(status);
+        if (disposed || fallbackActive) return;
+        if (status === 'failed') {
+          clearBlackFrameTimer();
+          streamFailed = true;
+        }
+        if (status === 'loading') {
+          clearBlackFrameTimer();
+          streamFailed = false;
+          videoVisible = false;
+        }
+        setStreamStatus(status);
       },
       onRecovered: () => {
         if (!disposed) setError('');
@@ -2487,16 +2575,29 @@ const AndroidVideo = ({ nonce, src = '/api/video/android', initialShot, screensh
       onError: (cause) => {
         if (!disposed) setError(tRef.current('Android 视频流失败：{message}', { message: errorText(localeRef.current, cause) }));
       },
+      onFallbackNeeded: () => {
+        clearBlackFrameTimer();
+        if (!disposed && !streamFailed) streamFailed = true;
+        // WebCodecs 全部解码模式不可用（如无硬件解码的 Windows 环境）时自动降级为截图轮询，避免静态死图盲操作。
+        startFallbackPolling();
+      },
     });
 
     void loadInitialScreenshot();
     return () => {
       disposed = true;
+      fallbackActive = false;
+      clearBlackFrameTimer();
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
       stream.dispose();
     };
   }, [nonce, src, setError, setStreamStatus]);
 
-  return <><canvas ref={canvasRef} className="android-video-canvas" /><video ref={localRef} className="android-video-decoder" muted playsInline /></>;
+  return <>
+    <canvas ref={canvasRef} className="android-video-canvas" />
+    <video ref={localRef} className="android-video-decoder" muted playsInline />
+    {fallbackMode && <div className="video-fallback-badge">{t('实时解码不可用，已切换截图预览')}</div>}
+  </>;
 };
 
 function isTextEntry(element: HTMLElement): boolean { return element.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName); }

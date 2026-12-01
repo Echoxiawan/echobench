@@ -32,7 +32,7 @@ configureAndroidEnvironment();
 configureAdbEnvironment({ appRoot: projectRoot });
 const adbServer = configureAdbServerPort();
 const client = new AppiumClient();
-const video = new VideoStreamManager();
+const video = new VideoStreamManager({ logger });
 const multi = new MultiDeviceManager({ ensureAppium: startAppium, detectSigning: detectIosSigning, video });
 
 function usesAdbAndroid(): boolean { return activeConfig?.platform === 'android' && !attachedSession; }

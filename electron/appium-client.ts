@@ -527,16 +527,13 @@ export class AppiumClient {
     ] }]);
   }
 
-  private async startSourceCache(poll = true): Promise<void> {
+  private async startSourceCache(_poll = true): Promise<void> {
     if (this.sourceTimer) clearInterval(this.sourceTimer);
     this.sourceTimer = null;
-    // 首次读取阻塞在会话创建里，保证第一次点击有控件树可用。
+    // 首次读取阻塞在会话创建里，保证初始控件树可用；
+    // 后续由操作后的 scheduleSourceRefresh 与点击/拾取时的 inspectFresh 按需刷新，
+    // 不再每 1.5 秒无条件轮询全量 getPageSource()，避免拖垮模拟器 UiAutomator2 与视频编码。
     await this.refreshSource();
-    // 外部附加会话默认不周期轮询，避免干扰正在使用该会话的其他客户端。
-    if (poll && this.session?.platform === 'android') {
-      this.sourceTimer = setInterval(() => void this.refreshSource(), 1500);
-      this.sourceTimer.unref();
-    }
   }
 
   private async actions(actions: unknown[]): Promise<void> { await this.request('POST', this.path('/actions'), { actions }); }
