@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseFocusedDisplayId, parseFocusedDisplayInfo } from '../server/android-display.js';
+import { buildAdbInputArgs, parseFocusedDisplayId, parseFocusedDisplayInfo } from '../server/android-display.js';
 
 test('MuMu 12 多屏场景：主屏 0 停在桌面、焦点 App 跑在 display 8 时准确选择 display 8', () => {
   const dumpsys = `
@@ -23,6 +23,7 @@ WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)
   const info = parseFocusedDisplayInfo(dumpsys);
   assert.equal(info.displayId, 8);
   assert.deepEqual(info.displayIds, [0, 8, 9]);
+  assert.equal(info.focusedPackage, 'com.android.settings');
 });
 
 test('系统显式声明 mTopFocusedDisplayId 时精准选择该虚拟屏', () => {
@@ -58,4 +59,19 @@ test('单屏普通设备或切回主屏桌面时返回 display 0', () => {
 test('空输出或非预期文本安全回退到 display 0', () => {
   assert.equal(parseFocusedDisplayId(''), 0);
   assert.equal(parseFocusedDisplayId('unexpected output'), 0);
+});
+
+test('adb input 参数在非 0 号虚拟屏自动附加 -d <displayId>', () => {
+  assert.deepEqual(
+    buildAdbInputArgs('emulator-5554', 0, ['tap', '100', '200']),
+    ['-s', 'emulator-5554', 'shell', 'input', 'tap', '100', '200'],
+  );
+  assert.deepEqual(
+    buildAdbInputArgs('emulator-5554', 8, ['tap', '100', '200']),
+    ['-s', 'emulator-5554', 'shell', 'input', '-d', '8', 'tap', '100', '200'],
+  );
+  assert.deepEqual(
+    buildAdbInputArgs('emulator-5554', 9, ['keyevent', '4']),
+    ['-s', 'emulator-5554', 'shell', 'input', '-d', '9', 'keyevent', '4'],
+  );
 });

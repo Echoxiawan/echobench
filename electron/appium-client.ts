@@ -17,6 +17,7 @@ export class AppiumClient {
   private sourceRequest: Promise<void> | null = null;
   private lastActionAt = 0;
   private generation = 0;
+  private currentDisplayId: number | null = null;
   private baseUrl: string;
   private readonly defaultBaseUrl: string;
   constructor(baseUrl = 'http://127.0.0.1:4723') {
@@ -38,8 +39,6 @@ export class AppiumClient {
     if (config.app) alwaysMatch['appium:app'] = config.app;
     if (android && config.packageName) alwaysMatch['appium:appPackage'] = config.packageName;
     if (android && config.activity) alwaysMatch['appium:appActivity'] = config.activity;
-    // 部分应用把底栏/弹层放在独立窗口；多窗口模式才能让 page source 带出 llUnlock 这类控件。
-    if (android) alwaysMatch['appium:enableMultiWindows'] = true;
     if (!android && config.bundleId) alwaysMatch['appium:bundleId'] = config.bundleId;
     if (!android) {
       if (config.platformVersion) alwaysMatch['appium:platformVersion'] = config.platformVersion;
@@ -57,7 +56,15 @@ export class AppiumClient {
     if (!sessionId) throw new Error('Appium 未返回会话 ID');
     const rect = await this.request<Rect>('GET', `/session/${sessionId}/window/rect`);
     this.session = { sessionId, width: rect.width, height: rect.height, platform: config.platform };
-    if (!android) {
+    this.currentDisplayId = null;
+    if (android) {
+      // UiAutomator2 的 enableMultiWindows 与 currentDisplayId 必须通过 Settings API 生效，而非 capability。
+      await this.request('POST', `/session/${sessionId}/appium/settings`, {
+        settings: {
+          enableMultiWindows: true,
+        },
+      }).catch(() => undefined);
+    } else {
       await this.request('POST', `/session/${sessionId}/appium/settings`, {
         settings: {
           mjpegServerFramerate: config.multiDevice ? 10 : 15,
@@ -74,6 +81,25 @@ export class AppiumClient {
     }
     if (!config.multiDevice) await this.startSourceCache();
     return this.session;
+  }
+
+  /**
+   * 同步 Android UiAutomator2 当前目标虚拟屏（currentDisplayId），
+   * 确保 getPageSource、元素定位、录制拾取与 W3C 手势和当前展示的视频画面属于同一个 Display。
+   */
+  async setAndroidDisplayId(displayId: number): Promise<void> {
+    if (!this.session || this.session.platform !== 'android') return;
+    if (!Number.isInteger(displayId) || displayId < 0) return;
+    if (this.currentDisplayId === displayId) return;
+    await this.request('POST', this.path('/appium/settings'), {
+      settings: {
+        enableMultiWindows: true,
+        currentDisplayId: displayId,
+      },
+    }, 5000);
+    this.currentDisplayId = displayId;
+    // 切换 Display 后旧控件树已不属于当前屏，清空缓存确保后续拾取/录制读取新屏控件树。
+    this.sourceCache = null;
   }
 
   async healthCheck(): Promise<boolean> {
@@ -106,6 +132,7 @@ export class AppiumClient {
     this.generation++;
     this.session = null;
     this.sourceCache = null;
+    this.currentDisplayId = null;
     if (this.sourceTimer) clearInterval(this.sourceTimer);
     this.sourceTimer = null;
     this.lastActionAt = 0;

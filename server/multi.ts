@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { AppiumClient } from '../electron/appium-client.js';
 import { resolveAdbExecutable } from './adb.js';
+import { buildAdbInputArgs, detectAndroidDisplayId, detectAndroidDisplayInfo } from './android-display.js';
 import { detectIosPlatformVersion } from './devices.js';
 import type { SigningSelection } from './ios-signing.js';
 import { logger } from './logger.js';
@@ -157,7 +158,12 @@ export class MultiDeviceManager {
     const device = this.devices.get(deviceId);
     if (!device) throw new Error('设备不在多端同步会话中');
     if (!device.online) throw new Error('设备当前离线');
-    if (device.platform === 'android') return adbScreenshot(deviceId);
+    if (device.platform === 'android') {
+      const displayId = this.deps.video.getAndroidDisplayId(deviceId) ?? await detectAndroidDisplayId(deviceId);
+      return displayId > 0
+        ? adbScreenshot(deviceId, displayId).catch(() => adbScreenshot(deviceId))
+        : adbScreenshot(deviceId);
+    }
     if (!device.client) throw new Error('iOS 会话不存在');
     return device.client.screenshot();
   }
@@ -308,29 +314,43 @@ export class MultiDeviceManager {
 
   private async executeAndroid(device: MultiDevice, action: MultiAction): Promise<void> {
     const deviceId = device.info.deviceId;
+    const displayId = this.deps.video.getAndroidDisplayId(deviceId) ?? await detectAndroidDisplayId(deviceId);
+    const sendInput = async (inputArgs: string[]) => {
+      try {
+        await execFileAsync(resolveAdbExecutable(), buildAdbInputArgs(deviceId, displayId, inputArgs), { timeout: 15_000, maxBuffer: 8 * 1024 * 1024 });
+      } catch (error) {
+        if (displayId <= 0) throw error;
+        await execFileAsync(resolveAdbExecutable(), buildAdbInputArgs(deviceId, 0, inputArgs), { timeout: 15_000, maxBuffer: 8 * 1024 * 1024 });
+      }
+    };
     if (action.action === 'tap') {
-      await adb(deviceId, ['shell', 'input', 'tap', String(pointForRatio(device.width, action.xRatio)), String(pointForRatio(device.height, action.yRatio))]);
+      await sendInput(['tap', String(pointForRatio(device.width, action.xRatio)), String(pointForRatio(device.height, action.yRatio))]);
+      void this.deps.video.syncAndroidDisplay(deviceId);
       return;
     }
     if (action.action === 'swipe') {
-      await adb(deviceId, ['shell', 'input', 'swipe',
+      await sendInput(['swipe',
         String(pointForRatio(device.width, action.startXRatio)), String(pointForRatio(device.height, action.startYRatio)),
         String(pointForRatio(device.width, action.endXRatio)), String(pointForRatio(device.height, action.endYRatio)),
         String(Math.round(action.duration)),
       ]);
+      void this.deps.video.syncAndroidDisplay(deviceId);
       return;
     }
     if (action.action === 'back') {
-      await adb(deviceId, ['shell', 'input', 'keyevent', '4']);
+      await sendInput(['keyevent', '4']);
+      void this.deps.video.syncAndroidDisplay(deviceId);
       return;
     }
     if (action.action === 'key') {
-      await adb(deviceId, ['shell', 'input', 'keyevent', ANDROID_KEY_CODES[action.key]]);
+      await sendInput(['keyevent', ANDROID_KEY_CODES[action.key]]);
+      void this.deps.video.syncAndroidDisplay(deviceId);
       return;
     }
     if (/[^\x20-\x7E]/.test(action.text)) throw new Error('Android ADB 不支持直接输入非 ASCII 文本');
     if (!action.text) return;
-    await adb(deviceId, ['shell', 'input', 'text', `'${action.text.replaceAll("'", "'\\''")}'`]);
+    await sendInput(['text', `'${action.text.replaceAll("'", "'\\''")}'`]);
+    void this.deps.video.syncAndroidDisplay(deviceId);
   }
 
   private async executeIos(device: MultiDevice, action: MultiAction): Promise<void> {
@@ -427,6 +447,8 @@ async function androidScreenInfo(deviceId: string): Promise<{ width: number; hei
 
 async function currentAndroidApp(deviceId: string): Promise<string | undefined> {
   try {
+    const info = await detectAndroidDisplayInfo(deviceId);
+    if (info.focusedPackage) return info.focusedPackage;
     const { stdout } = await adb(deviceId, ['shell', 'dumpsys', 'window'], 5000);
     const match = stdout.match(/mCurrentFocus=Window\{[^}]*?\s([A-Za-z0-9_.]+)\//)
       ?? stdout.match(/mFocusedApp=ActivityRecord\{[^}]*?\s([A-Za-z0-9_.]+)\//);
@@ -439,11 +461,26 @@ async function adb(deviceId: string, args: string[], timeout = 15_000): Promise<
   return { stdout: String(result.stdout ?? ''), stderr: String(result.stderr ?? '') };
 }
 
-function adbScreenshot(deviceId: string): Promise<string> {
+function adbScreenshot(deviceId: string, displayId = 0): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(resolveAdbExecutable(), ['-s', deviceId, 'exec-out', 'screencap', '-p'], { encoding: 'buffer', maxBuffer: 25 * 1024 * 1024 }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(Buffer.from(stdout).toString('base64'));
+    const args = ['-s', deviceId, 'exec-out', 'screencap', '-p'];
+    if (displayId > 0) args.push('-d', String(displayId));
+    execFile(resolveAdbExecutable(), args, { encoding: 'buffer', maxBuffer: 25 * 1024 * 1024, timeout: 8_000 }, (error, stdout) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      const buffer = Buffer.from(stdout);
+      const isPng = buffer.byteLength > 128
+        && buffer[0] === 0x89
+        && buffer[1] === 0x50
+        && buffer[2] === 0x4e
+        && buffer[3] === 0x47;
+      if (!isPng) {
+        reject(new Error(`adb screencap 未返回有效 PNG（displayId=${displayId}）`));
+        return;
+      }
+      resolve(buffer.toString('base64'));
     });
   });
 }

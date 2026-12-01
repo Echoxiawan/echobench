@@ -48,6 +48,7 @@ export interface VideoStreamManagerDeps {
     log: VideoStreamLogger,
   ) => Promise<AndroidVideoSource>;
   detectDisplayInfo?: (deviceId: string) => Promise<DisplayFocusInfo>;
+  onAndroidDisplayChange?: (deviceId: string, displayId: number) => void;
   logger?: VideoStreamLogger;
 }
 
@@ -78,6 +79,7 @@ export class VideoStreamManager {
   private androidTeardowns = new Map<string, Promise<void>>();
   private readonly openAndroidSource: NonNullable<VideoStreamManagerDeps['openAndroidSource']>;
   private readonly detectDisplayInfo: NonNullable<VideoStreamManagerDeps['detectDisplayInfo']>;
+  private readonly onAndroidDisplayChange?: (deviceId: string, displayId: number) => void;
   private readonly log: VideoStreamLogger;
 
   constructor(deps: VideoStreamManagerDeps = {}) {
@@ -85,9 +87,10 @@ export class VideoStreamManager {
     this.detectDisplayInfo = deps.detectDisplayInfo ?? (
       // 当测试仅注入了自定义 openAndroidSource 而未注入 detectDisplayInfo 时，默认返回单屏 0，避免测试环境调用真实 adb。
       deps.openAndroidSource
-        ? async () => ({ displayId: 0, displayIds: [0], reason: 'mock-default' })
+        ? async () => ({ displayId: 0, displayIds: [0], reason: 'mock-default', focusedPackage: null })
         : detectAndroidDisplayInfo
     );
+    this.onAndroidDisplayChange = deps.onAndroidDisplayChange;
     this.log = deps.logger ?? consoleVideoLogger;
   }
 
@@ -228,6 +231,7 @@ export class VideoStreamManager {
       assertStreamOpen(closed || response.destroyed || response.writableEnded);
       activeDisplayId = displayInfo.displayId;
       stream.displayId = activeDisplayId;
+      this.onAndroidDisplayChange?.(deviceId, activeDisplayId);
       if (displayInfo.displayIds.length > 1 || activeDisplayId > 0) {
         this.log.info('video', `设备 ${deviceId} 存在多虚拟屏：当前选择 display_id=${activeDisplayId}（可用屏=${JSON.stringify(displayInfo.displayIds)}，依据=${displayInfo.reason}）`);
       }
@@ -335,8 +339,9 @@ export class VideoStreamManager {
     upstream.end();
   }
 
-  getAndroidDisplayId(deviceId: string): number {
-    return this.androidStreams.get(deviceId)?.displayId ?? 0;
+  getAndroidDisplayId(deviceId: string): number | null {
+    const stream = this.androidStreams.get(deviceId);
+    return stream ? stream.displayId : null;
   }
 
   /** 操作后主动检查设备是否切换到了新的虚拟显示（如 MuMu 12 打开新标签页 App）。 */

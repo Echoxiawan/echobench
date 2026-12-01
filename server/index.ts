@@ -7,7 +7,7 @@ import { delimiter, extname, join, normalize } from 'node:path';
 import { homedir } from 'node:os';
 import { AppiumClient } from '../electron/appium-client.js';
 import { configureAdbEnvironment, configureAdbServerPort, resolveAdbExecutable } from './adb.js';
-import { detectAndroidDisplayId } from './android-display.js';
+import { buildAdbInputArgs, detectAndroidDisplayId, detectAndroidDisplayInfo } from './android-display.js';
 import { repairAppiumCache } from './appium-cache.js';
 import { analyzeElement, applyLiveMatches, isOccurrenceLocator, isScopedLocator, rectWithin, type LiveCandidateMatch } from '../electron/locator.js';
 import { generateAiCase, testAiConnection } from './ai.js';
@@ -33,7 +33,16 @@ configureAndroidEnvironment();
 configureAdbEnvironment({ appRoot: projectRoot });
 const adbServer = configureAdbServerPort();
 const client = new AppiumClient();
-const video = new VideoStreamManager({ logger });
+const video = new VideoStreamManager({
+  logger,
+  onAndroidDisplayChange: (deviceId, displayId) => {
+    if (activeConfig?.platform === 'android' && activeConfig.deviceId === deviceId) {
+      void client.setAndroidDisplayId(displayId).catch((cause) => {
+        logger.warn('video', `同步 Appium currentDisplayId=${displayId} 失败`, cause);
+      });
+    }
+  },
+});
 const multi = new MultiDeviceManager({ ensureAppium: startAppium, detectSigning: detectIosSigning, video });
 
 function usesAdbAndroid(): boolean { return activeConfig?.platform === 'android' && !attachedSession; }
@@ -219,6 +228,9 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
         attachedMjpegPort = undefined;
         activeConfig = config;
         recordingActive = false;
+        if (config.platform === 'android') {
+          await syncActiveAndroidDisplay();
+        }
         logger.info('session', '会话已创建', { sessionId: created.sessionId, width: created.width, height: created.height });
         return { ...created, attached: false, video: config.platform };
       } catch (cause) {
@@ -288,7 +300,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   if (method === 'GET' && path === '/api/session/screenshot') {
     if (usesAdbAndroid()) {
       const deviceId = activeConfig!.deviceId;
-      const displayId = video.getAndroidDisplayId(deviceId) || await detectAndroidDisplayId(deviceId);
+      const displayId = await syncActiveAndroidDisplay();
       const screenshot = displayId > 0
         ? await adbScreenshot(deviceId, displayId).catch(() => client.screenshot()).catch(() => adbScreenshot(deviceId))
         : await adbScreenshot(deviceId).catch(() => client.screenshot());
@@ -296,10 +308,14 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     }
     return sendJson(response, 200, { screenshot: await client.screenshot() });
   }
-  if (method === 'GET' && path === '/api/session/snapshot') return sendJson(response, 200, await client.snapshot());
+  if (method === 'GET' && path === '/api/session/snapshot') {
+    await syncActiveAndroidDisplay();
+    return sendJson(response, 200, await client.snapshot());
+  }
   if (method === 'GET' && path === '/api/session/elements') {
     const session = client.getSession();
     if (!session) throw new Error('尚未连接设备会话');
+    await syncActiveAndroidDisplay();
     const xml = await client.pageSource();
     return sendJson(response, 200, flattenElementTree(xml, session.platform, session.width, session.height));
   }
@@ -311,14 +327,20 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     if (!nodePath) throw new Error('元素路径无效');
     const session = client.getSession();
     if (!session) throw new Error('尚未连接设备会话');
+    await syncActiveAndroidDisplay();
     const xml = await client.pageSource();
     return sendJson(response, 200, analyzeElement(xml, nodePath, session.platform, session.width, session.height));
   }
-  if (method === 'POST' && path === '/api/session/source/refresh') { await client.refreshSource(); return sendJson(response, 200, { ok: true }); }
+  if (method === 'POST' && path === '/api/session/source/refresh') {
+    await syncActiveAndroidDisplay();
+    await client.refreshSource();
+    return sendJson(response, 200, { ok: true });
+  }
   if (method === 'POST' && path === '/api/session/tap') {
     const value = await readBody<{ x: number; y: number; record?: boolean }>(request);
     const recording = value.record === true;
     recordingActive = recording;
+    const displayId = await syncActiveAndroidDisplay();
     if (recording && activeConfig?.platform === 'ios') await client.ensureSourceAfterAction();
     // 自有 Android 用最新树；自有 iOS 非录制时读缓存；附加会话统一按需读取最新树。
     let recorded = attachedSession
@@ -338,7 +360,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
       recorded = { ...recorded, target };
     }
     if (usesAdbAndroid()) {
-      await run(resolveAdbExecutable(), ['-s', activeConfig!.deviceId, 'shell', 'input', 'tap', String(value.x), String(value.y)]);
+      await runAndroidInput(activeConfig!.deviceId, displayId, ['tap', String(value.x), String(value.y)]);
       client.markAction();
     } else {
       await client.tapPoint(value.x, value.y);
@@ -346,6 +368,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     if (recording) {
       const target = recorded.target;
       logger.info('record', `记录点击「${target.label ?? '坐标目标'}」`, {
+        displayId,
         strategy: target.locator?.strategy,
         value: target.locator?.value.slice(0, 240),
         verified: target.candidates?.some((candidate) => candidate.verified),
@@ -358,10 +381,12 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   if (method === 'POST' && path === '/api/session/inspect') {
     const value = await readBody<{ x: number; y: number }>(request);
     if (!client.getSession()) throw new Error('尚未连接设备会话');
+    await syncActiveAndroidDisplay();
     return sendJson(response, 200, await client.inspectFresh(value.x, value.y));
   }
   if (method === 'POST' && path === '/api/session/input') {
     const value = await readBody<{ target: Target; value: string; clearFirst: boolean }>(request);
+    await syncActiveAndroidDisplay();
     await client.input(value.target, value.value, value.clearFirst);
     scheduleSourceRefresh();
     return sendJson(response, 200, { ok: true });
@@ -373,16 +398,18 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     const start = value.start ? normalizePoint(value.start, session.width, session.height) : undefined;
     const end = value.end ? normalizePoint(value.end, session.width, session.height) : undefined;
     if ((start && !end) || (!start && end)) throw new Error('滑动起止坐标必须同时提供');
+    const displayId = await syncActiveAndroidDisplay();
     if (usesAdbAndroid()) {
-      await androidSwipe(activeConfig!.deviceId, value.direction, value.duration, start, end);
+      await androidSwipe(activeConfig!.deviceId, value.direction, value.duration, start, end, displayId);
       client.markAction();
     } else await client.swipe(value.direction, value.duration, start, end);
     scheduleSourceRefresh();
     return sendJson(response, 200, { ok: true });
   }
   if (method === 'POST' && path === '/api/session/back') {
+    const displayId = await syncActiveAndroidDisplay();
     if (usesAdbAndroid()) {
-      await run(resolveAdbExecutable(), ['-s', activeConfig!.deviceId, 'shell', 'input', 'keyevent', '4']);
+      await runAndroidInput(activeConfig!.deviceId, displayId, ['keyevent', '4']);
       client.markAction();
     } else await client.back();
     scheduleSourceRefresh();
@@ -391,6 +418,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   if (method === 'POST' && path === '/api/session/double-tap') {
     const value = await readBody<{ target: Target }>(request);
     requireGestureTarget(value.target);
+    await syncActiveAndroidDisplay();
     await client.doubleTap(value.target);
     scheduleSourceRefresh();
     return sendJson(response, 200, { ok: true });
@@ -398,6 +426,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   if (method === 'POST' && path === '/api/session/long-press') {
     const value = await readBody<{ target: Target; duration?: number }>(request);
     requireGestureTarget(value.target);
+    await syncActiveAndroidDisplay();
     await client.longPress(value.target, clampInteger(value.duration ?? 800, 100, 10_000));
     scheduleSourceRefresh();
     return sendJson(response, 200, { ok: true });
@@ -406,6 +435,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     const value = await readBody<{ target?: Target; direction?: 'in' | 'out'; scale?: number; duration?: number }>(request);
     if (value.direction !== undefined && value.direction !== 'in' && value.direction !== 'out') throw new Error('pinch 方向必须是 in 或 out');
     if (value.target) requireGestureTarget(value.target);
+    await syncActiveAndroidDisplay();
     await client.pinch(value.target, value.direction ?? 'out', clampNumber(value.scale ?? 2, 0.1, 5), clampInteger(value.duration ?? 600, 100, 5000));
     scheduleSourceRefresh();
     return sendJson(response, 200, { ok: true });
@@ -413,6 +443,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   if (method === 'POST' && path === '/api/locator/verify') {
     const value = await readBody<{ target: Target }>(request);
     if (!client.getSession()) throw new Error('尚未连接设备会话');
+    await syncActiveAndroidDisplay();
     const candidates = value.target.candidates ?? [];
     if (candidates.length === 0) return sendJson(response, 200, value.target);
     const results = await Promise.all(candidates.map((candidate) => probeCandidate(candidate.locator)));
@@ -421,10 +452,11 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   if (method === 'POST' && path === '/api/session/keys') {
     const value = await readBody<{ text?: string; key?: KeyName }>(request);
     let typed = true;
-    if (value.key) await pressKey(value.key);
+    const displayId = await syncActiveAndroidDisplay();
+    if (value.key) await pressKey(value.key, displayId);
     else if (value.text) {
       if (usesAdbAndroid()) {
-        await androidTypeText(activeConfig!.deviceId, value.text);
+        await androidTypeText(activeConfig!.deviceId, value.text, displayId);
         typed = client.hasEditableFocus();
         client.markAction();
       } else typed = await client.typeText(value.text);
@@ -433,6 +465,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     return sendJson(response, 200, { ok: true, typed });
   }
   if (method === 'GET' && path === '/api/session/focus') {
+    await syncActiveAndroidDisplay();
     const snapshot = await client.typingSnapshot();
     if (recordingActive && snapshot.target) snapshot.target = await verifyRecordedTarget(snapshot.target);
     return sendJson(response, 200, snapshot);
@@ -632,14 +665,19 @@ async function replay(script: ProjectScript, startIndex = 0): Promise<ReplayRepo
     longPress: (target, duration) => client.longPress(target, duration),
     pinch: (target, direction, scale, duration) => client.pinch(target, direction, scale, duration),
     swipe: async (step) => {
-      if (usesAdbAndroid()) await androidSwipe(activeConfig!.deviceId, step.direction, step.duration, step.start, step.end);
+      const displayId = await syncActiveAndroidDisplay();
+      if (usesAdbAndroid()) await androidSwipe(activeConfig!.deviceId, step.direction, step.duration, step.start, step.end, displayId);
       else await client.swipe(step.direction, step.duration, step.start, step.end);
     },
     back: async () => {
-      if (usesAdbAndroid()) await run(resolveAdbExecutable(), ['-s', activeConfig!.deviceId, 'shell', 'input', 'keyevent', '4']);
+      const displayId = await syncActiveAndroidDisplay();
+      if (usesAdbAndroid()) await runAndroidInput(activeConfig!.deviceId, displayId, ['keyevent', '4']);
       else await client.back();
     },
-    pageSource: () => client.pageSource(),
+    pageSource: async () => {
+      await syncActiveAndroidDisplay();
+      return client.pageSource();
+    },
     currentApp: async () => usesAdbAndroid() ? currentAndroidApp(activeConfig?.deviceId) : client.currentApp(),
   };
   const report = await runReplay(adapter, script, emit, startIndex);
@@ -702,9 +740,39 @@ async function restoreAndroidDevice(deviceId: string): Promise<void> {
   await run(resolveAdbExecutable(), ['-s', deviceId, 'shell', 'settings', 'put', 'global', 'stay_on_while_plugged_in', backup.value]).catch(() => undefined);
 }
 
+async function resolveActiveAndroidDisplayId(deviceId: string): Promise<number> {
+  const activeStreamDisplay = video.getAndroidDisplayId(deviceId);
+  if (activeStreamDisplay !== null) return activeStreamDisplay;
+  return detectAndroidDisplayId(deviceId);
+}
+
+/** 同步 Appium UiAutomator2 的 currentDisplayId 与当前展示的视频画面一致，保证所见即所点即所录。 */
+async function syncActiveAndroidDisplay(): Promise<number> {
+  if (!activeConfig || activeConfig.platform !== 'android') return 0;
+  const displayId = await resolveActiveAndroidDisplayId(activeConfig.deviceId);
+  await client.setAndroidDisplayId(displayId).catch((cause) => {
+    logger.warn('session', `同步 Android currentDisplayId=${displayId} 失败`, cause);
+  });
+  return displayId;
+}
+
+/** 执行 adb shell input；在非 0 号虚拟屏自动附加 `-d <displayId>`，老系统不支持 `-d` 时降级回原命令。 */
+async function runAndroidInput(deviceId: string, displayId: number, inputArgs: string[]): Promise<void> {
+  const primaryArgs = buildAdbInputArgs(deviceId, displayId, inputArgs);
+  try {
+    await run(resolveAdbExecutable(), primaryArgs);
+  } catch (error) {
+    if (displayId <= 0) throw error;
+    logger.warn('session', `adb input -d ${displayId} 失败，尝试降级执行`, error);
+    await run(resolveAdbExecutable(), buildAdbInputArgs(deviceId, 0, inputArgs));
+  }
+}
+
 async function currentAndroidApp(deviceId?: string): Promise<string | null> {
   if (!deviceId) return null;
   try {
+    const info = await detectAndroidDisplayInfo(deviceId);
+    if (info.focusedPackage) return info.focusedPackage;
     const { stdout } = await run(resolveAdbExecutable(), ['-s', deviceId, 'shell', 'dumpsys', 'window']);
     const match = stdout.match(/mCurrentFocus=Window\{[^}]*?\s([A-Za-z0-9_.]+)\//)
       ?? stdout.match(/mFocusedApp=ActivityRecord\{[^}]*?\s([A-Za-z0-9_.]+)\//);
@@ -712,7 +780,7 @@ async function currentAndroidApp(deviceId?: string): Promise<string | null> {
   } catch { return null; }
 }
 
-async function androidSwipe(deviceId: string, direction: 'up' | 'down' | 'left' | 'right', duration: number, start?: Point, end?: Point): Promise<void> {
+async function androidSwipe(deviceId: string, direction: 'up' | 'down' | 'left' | 'right', duration: number, start?: Point, end?: Point, displayId = 0): Promise<void> {
   const session = client.getSession();
   if (!session) throw new Error('尚未连接设备会话');
   const points = (start && end ? [start.x, start.y, end.x, end.y] : {
@@ -722,7 +790,7 @@ async function androidSwipe(deviceId: string, direction: 'up' | 'down' | 'left' 
     right: [session.width * .2, session.height * .5, session.width * .8, session.height * .5],
   }[direction]).map(Math.round);
   const boundedDuration = Math.max(100, Math.min(5000, Math.round(duration)));
-  await run(resolveAdbExecutable(), ['-s', deviceId, 'shell', 'input', 'swipe', ...points.map(String), String(boundedDuration)]);
+  await runAndroidInput(deviceId, displayId, ['swipe', ...points.map(String), String(boundedDuration)]);
 }
 
 function normalizePoint(point: Point, width: number, height: number): Point {
@@ -802,9 +870,9 @@ const ANDROID_KEY_CODES: Record<KeyName, string> = { backspace: '67', enter: '66
 // XCUITest 会把 W3C 键码里的退格和回车转成真实按键，其余方向键在 iOS 上先不映射。
 const IOS_KEY_CODES: Partial<Record<KeyName, string>> = { backspace: '\uE003', enter: '\uE007', delete: '\uE017' };
 
-async function pressKey(key: KeyName): Promise<void> {
+async function pressKey(key: KeyName, displayId = 0): Promise<void> {
   if (usesAdbAndroid()) {
-    await run(resolveAdbExecutable(), ['-s', activeConfig!.deviceId, 'shell', 'input', 'keyevent', ANDROID_KEY_CODES[key]]);
+    await runAndroidInput(activeConfig!.deviceId, displayId, ['keyevent', ANDROID_KEY_CODES[key]]);
     client.markAction();
     return;
   }
@@ -813,10 +881,10 @@ async function pressKey(key: KeyName): Promise<void> {
 }
 
 /** Android 用 adb 逐字输入：与 Appium setValue 不同，它会在光标处追加而不会覆盖已有内容。 */
-async function androidTypeText(deviceId: string, text: string): Promise<void> {
+async function androidTypeText(deviceId: string, text: string, displayId = 0): Promise<void> {
   const normalized = text.replace(/[\r\n]+/g, ' ');
   if (!normalized) return;
-  await run(resolveAdbExecutable(), ['-s', deviceId, 'shell', 'input', 'text', `'${normalized.replaceAll("'", "'\\''")}'`]);
+  await runAndroidInput(deviceId, displayId, ['text', `'${normalized.replaceAll("'", "'\\''")}'`]);
 }
 
 function openEventStream(response: ServerResponse): void {
