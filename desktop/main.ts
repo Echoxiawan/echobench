@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, net, shell, type MenuItemConstructorOptions, type MessageBoxOptions } from 'electron';
+import { app, BrowserWindow, dialog, Menu, nativeImage, net, shell, type MenuItemConstructorOptions, type MessageBoxOptions, type NativeImage } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, readdirSync, type WriteStream } from 'node:fs';
 import { homedir } from 'node:os';
@@ -28,6 +28,23 @@ let updateTimer: NodeJS.Timeout | null = null;
 function resourcePath(...parts: string[]): string {
   const root = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources');
   return join(root, ...parts);
+}
+
+function findAppIconPath(): string | null {
+  const candidates = app.isPackaged
+    ? [join(process.resourcesPath, 'icon.png'), join(app.getAppPath(), 'build', 'icon.png')]
+    : [join(app.getAppPath(), 'build', 'icon.png'), resourcePath('icon.png')];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function loadAppIcon(): NativeImage | undefined {
+  const iconPath = findAppIconPath();
+  if (!iconPath) return undefined;
+  const image = nativeImage.createFromPath(iconPath);
+  return image.isEmpty() ? undefined : image;
 }
 
 function findBundledJavaHome(): string | null {
@@ -176,6 +193,7 @@ async function startServer(): Promise<void> {
 }
 
 function createWindow(): void {
+  const icon = loadAppIcon();
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 960,
@@ -183,6 +201,7 @@ function createWindow(): void {
     minHeight: 700,
     backgroundColor: '#0b0e0a',
     title: 'EchoBench',
+    ...(icon ? { icon } : {}),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -289,12 +308,14 @@ async function checkGitHubRelease(manual: boolean): Promise<void> {
 }
 
 function showAbout(): void {
-  void dialog.showMessageBox({
+  const icon = loadAppIcon();
+  void showDialog({
     type: 'info',
     title: tr('关于 EchoBench'),
     message: `EchoBench ${app.getVersion()}`,
     detail: `${tr('本地优先的 Android / iOS 移动测试工作台')}\n\n${tr('发布页：')}${RELEASE_URL}`,
     buttons: [tr('确定')],
+    ...(icon ? { icon } : {}),
   });
 }
 
@@ -397,12 +418,18 @@ if (!gotLock) {
       app.quit();
       return;
     }
+    const iconPath = findAppIconPath();
+    const appIcon = loadAppIcon();
+    if (process.platform === 'darwin' && appIcon) {
+      app.dock?.setIcon(appIcon);
+    }
     app.setAboutPanelOptions({
       applicationName: 'EchoBench',
       applicationVersion: app.getVersion(),
       version: app.getVersion(),
       copyright: 'Copyright © 2026 EchoBench contributors',
       credits: RELEASE_URL,
+      ...(iconPath ? { iconPath } : {}),
     });
     buildMenu();
     try {

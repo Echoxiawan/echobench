@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AlertTriangle, Bug, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, CircleStop, Code2, Copy, Crosshair, FileInput, FileSpreadsheet, FileText, FolderOpen, GripVertical, Hand, Keyboard, Languages, LayoutGrid, MonitorSmartphone, MousePointerClick, Pencil, Play, Radio, RefreshCw, Save, Send, Settings2, Smartphone, Sparkles, Stethoscope, Trash2, Unplug, Undo2, Wifi, WifiOff, XCircle, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AlertTriangle, Bug, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, CircleStop, Code2, Copy, Crosshair, FileInput, FileSpreadsheet, FileText, FolderOpen, GripVertical, Hand, Keyboard, Languages, LayoutGrid, MonitorSmartphone, MousePointerClick, Pencil, Play, Radio, RefreshCw, Save, Send, Settings2, Smartphone, Sparkles, Stethoscope, Trash2, Unplug, Undo2, Wifi, WifiOff, X, XCircle, ZoomIn, ZoomOut } from 'lucide-react';
 import type { AiConfig, AppInfo, Device, DoctorReport, ElementTreeResponse, KeyName, Locator, LocatorStrategy, MultiAction, MultiActionResult, MultiDeviceSelection, MultiDeviceStatus, MultiSessionStatus, Platform, ProjectScript, RecordedTap, ReplayActivity, ReplaySettings, ReplayStepResult, SessionConfig, SessionState, Step, SystemInfo, Target, TextMatch, WaitCondition } from './types';
 import { buildConnectionDiagnostic, type ConnectionDiagnostic } from './connection-diagnostic';
 import { loadAiConfig, normalizeAiConfig, saveAiConfig } from './ai-config';
@@ -101,9 +101,16 @@ export function App() {
   const [inputEdit, setInputEdit] = useState<{ stepId: string; value: string } | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [dragOverPos, setDragOverPos] = useState<'before' | 'after'>('after');
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const [touchRipple, setTouchRipple] = useState<{ id: number; xPct: number; yPct: number } | null>(null);
+  const [dragTrace, setDragTrace] = useState<{ startX: number; startY: number; endX: number; endY: number } | null>(null);
   const dragRef = useRef<{ pointerId: number; startX: number; startY: number; startedAt: number; moved: boolean } | null>(null);
   const suppressTapRef = useRef(false);
-  const stepRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const stepRefs = useRef<Array<HTMLElement | null>>([]);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const rippleTimerRef = useRef<number | null>(null);
   const captureRef = useRef<HTMLTextAreaElement | null>(null);
   const recordingRef = useRef(recording);
   const typingPendingRef = useRef(false);
@@ -115,6 +122,31 @@ export function App() {
   const typedBufferRef = useRef('');
   const debuggingIdRef = useRef<string | null>(null);
   const replayActiveRef = useRef(false);
+
+  const showToast = useCallback((text: string) => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    const id = Date.now();
+    setToast({ id, text });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((current) => (current?.id === id ? null : current));
+      toastTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const triggerRipple = useCallback((xPct: number, yPct: number) => {
+    if (rippleTimerRef.current !== null) window.clearTimeout(rippleTimerRef.current);
+    const id = Date.now();
+    setTouchRipple({ id, xPct, yPct });
+    rippleTimerRef.current = window.setTimeout(() => {
+      setTouchRipple((current) => (current?.id === id ? null : current));
+      rippleTimerRef.current = null;
+    }, 460);
+  }, []);
+
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    if (rippleTimerRef.current !== null) window.clearTimeout(rippleTimerRef.current);
+  }, []);
 
   const refreshDevices = useCallback(async (manual = false) => {
     if (manual) setDiscoveringDevices(true);
@@ -143,6 +175,7 @@ export function App() {
         const shot = await window.studio.screenshot().catch(() => null);
         if (shot) setInitialShot(shot);
         setStreamStatus('playing');
+        showToast(t('截图已刷新'));
       } catch (cause) {
         setError(errorText(locale, cause));
       }
@@ -159,10 +192,11 @@ export function App() {
       console.info(`[AndroidVideo] 手动触发重连画面：nonce=${next}`);
       return next;
     });
+    showToast(t('画面已重连'));
     // 首屏底图与控件树改为后台异步刷新，绝不阻塞视频重连，也不再因 10 秒级 getPageSource 引发延迟触发。
     void window.studio.screenshot().then((shot) => { if (shot) setInitialShot(shot); }).catch(() => undefined);
     void window.studio.refreshSource().catch(() => undefined);
-  }, [session, locale]);
+  }, [session, locale, showToast, t]);
 
   useEffect(() => {
     // 新页面不继承后端旧会话；刷新、崩溃恢复和重新打开都会从干净状态开始。
@@ -301,6 +335,37 @@ export function App() {
   const aiConfigured = Boolean(aiConfig.baseUrl.trim() && aiConfig.model.trim());
   const onlineDeviceCount = devices.filter((device) => device.status === 'device').length;
   const currentDeviceMissing = Boolean(config.deviceId && lastDeviceScan && !devices.some((device) => device.id === config.deviceId));
+  const advancedConfigCount = config.platform === 'android'
+    ? [config.app, config.packageName, config.activity].filter((value) => Boolean(value?.trim())).length
+    : [config.app, config.bundleId, config.xcodeOrgId, config.xcodeSigningId, config.wdaBundleId, config.allowProvisioning ? '1' : ''].filter((value) => Boolean(value?.trim())).length;
+  const hasModalOpen = Boolean(clearStage !== 0 || connectionFailure || logsOpen || doctorOpen || settingsOpen || aiOpen || attachOpen || multiOpen);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [exportOpen]);
+
+  useEffect(() => {
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (clearStage !== 0) { setClearStage(0); return; }
+      if (connectionFailure) { setConnectionFailure(null); return; }
+      if (logsOpen) { setLogsOpen(false); return; }
+      if (doctorOpen) { if (!installing) setDoctorOpen(false); return; }
+      if (settingsOpen) { if (!settingsTesting) setSettingsOpen(false); return; }
+      if (aiOpen) { if (!aiBusy) setAiOpen(false); return; }
+      if (attachOpen) { if (!attachBusy) setAttachOpen(false); return; }
+      if (exportOpen) { setExportOpen(false); }
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [clearStage, connectionFailure, logsOpen, doctorOpen, installing, settingsOpen, settingsTesting, aiOpen, aiBusy, attachOpen, attachBusy, exportOpen]);
   const associatedAssertions = useMemo(() => {
     if (selected === null || !selectedStep || selectedStep.action === 'wait') return [] as Array<{ index: number; step: Extract<Step, { action: 'wait' }> }>;
     const list: Array<{ index: number; step: Extract<Step, { action: 'wait' }> }> = [];
@@ -402,7 +467,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!keyboard || !session || picking) return;
+    if (!keyboard || !session || picking || hasModalOpen) return;
     let active = true;
     const capture = captureRef.current;
     capture?.focus();
@@ -491,7 +556,7 @@ export function App() {
       setTypingNotice('');
       if (keyFlushTimerRef.current !== null) { window.clearTimeout(keyFlushTimerRef.current); keyFlushTimerRef.current = null; }
     };
-  }, [keyboard, session, replaying, picking, commitTyping, markTyping]);
+  }, [keyboard, session, replaying, picking, hasModalOpen, commitTyping, markTyping]);
 
   const runTask = async (label: string, task: () => Promise<void>) => { setBusy(label); setError(''); try { await task(); } catch (cause) { setError(errorText(locale, cause)); } finally { setBusy(''); } };
   const openHelp = () => {
@@ -501,6 +566,7 @@ export function App() {
   const refreshSourceTree = () => runTask(t('刷新控件树…'), async () => {
     if (!session) throw new Error(t('请先连接设备'));
     await window.studio.refreshSource();
+    showToast(t('控件树已刷新'));
   });
   const connect = () => runTask(t('正在建立 Appium 会话…'), async () => {
     const platform = config.platform;
@@ -526,7 +592,7 @@ export function App() {
       throw cause;
     }
   });
-  const disconnect = () => runTask(t('正在断开…'), async () => { resetTyping(); await window.studio.closeSession(); setSession(null); setInitialShot(null); setStreamStatus('idle'); });
+  const disconnect = () => runTask(t('正在断开…'), async () => { resetTyping(); await window.studio.closeSession(); setSession(null); setInitialShot(null); setStreamStatus('idle'); showToast(t('已断开设备')); });
   const openAttachDialog = () => {
     setAttachUrl('http://127.0.0.1:4723');
     setAttachSessionId('');
@@ -577,6 +643,9 @@ export function App() {
     if (picking) return;
     if (suppressTapRef.current) { suppressTapRef.current = false; return; }
     const rect = event.currentTarget.getBoundingClientRect();
+    const xPct = Math.max(0, Math.min(100, (event.clientX - rect.left) / rect.width * 100));
+    const yPct = Math.max(0, Math.min(100, (event.clientY - rect.top) / rect.height * 100));
+    triggerRipple(xPct, yPct);
     const x = Math.round((event.clientX - rect.left) / rect.width * session.width);
     const y = Math.round((event.clientY - rect.top) / rect.height * session.height);
     await runTask('读取控件并点击…', async () => {
@@ -614,11 +683,23 @@ export function App() {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 12) drag.moved = true;
+    if (drag.moved) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setDragTrace({
+          startX: Math.max(0, Math.min(100, (drag.startX - rect.left) / rect.width * 100)),
+          startY: Math.max(0, Math.min(100, (drag.startY - rect.top) / rect.height * 100)),
+          endX: Math.max(0, Math.min(100, (event.clientX - rect.left) / rect.width * 100)),
+          endY: Math.max(0, Math.min(100, (event.clientY - rect.top) / rect.height * 100)),
+        });
+      }
+    }
   };
   const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
+    setDragTrace(null);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (!drag.moved || !session) return;
     suppressTapRef.current = true;
@@ -647,6 +728,7 @@ export function App() {
   const cancelDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (dragRef.current?.pointerId !== event.pointerId) return;
     dragRef.current = null;
+    setDragTrace(null);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
   const addInput = () => runTask('正在输入…', async () => {
@@ -911,19 +993,23 @@ export function App() {
   const save = () => runTask('保存脚本…', async () => {
     const committed = await commitTyping();
     await window.studio.saveYaml(committed ? { ...script, steps: withInputStep(script.steps, committed) } : script);
+    showToast(t('脚本已保存'));
   });
   const open = () => runTask('载入脚本…', async () => { const loaded = await window.studio.openYaml(); if (loaded) { resetTyping(); setSteps(loaded.steps); setConfig((old) => ({ ...old, platform: loaded.platform, deviceId: loaded.capabilities.udid ?? old.deviceId, app: loaded.capabilities.app, packageName: loaded.capabilities.appPackage, activity: loaded.capabilities.appActivity, bundleId: loaded.capabilities.bundleId, xcodeOrgId: loaded.capabilities.xcodeOrgId, xcodeSigningId: loaded.capabilities.xcodeSigningId, wdaBundleId: loaded.capabilities.wdaBundleId, allowProvisioning: loaded.capabilities.allowProvisioning === 'true' })); setSettings({ ...defaultReplaySettings, ...loaded.replay }); setProjectName(loaded.name); setSelected(null); setReplay(null); setActivity(null); setActivityLog({}); setDebugResults({}); setClearStage(0); setPicked(null); setEditLocator(null); } });
   const exportJs = () => runTask('导出 JavaScript…', async () => {
     const committed = await commitTyping();
     await window.studio.exportJavaScript(committed ? { ...script, steps: withInputStep(script.steps, committed) } : script);
+    showToast(t('脚本已导出'));
   });
   const exportPython = () => runTask('导出 Python…', async () => {
     const committed = await commitTyping();
     await window.studio.exportPython(committed ? { ...script, steps: withInputStep(script.steps, committed) } : script);
+    showToast(t('脚本已导出'));
   });
   const exportJava = () => runTask('导出 Java…', async () => {
     const committed = await commitTyping();
     await window.studio.exportJava(committed ? { ...script, steps: withInputStep(script.steps, committed) } : script);
+    showToast(t('脚本已导出'));
   });
   const openSettings = () => {
     setExportOpen(false);
@@ -947,6 +1033,7 @@ export function App() {
       setAiConfig(saved);
       setSettingsNotice(t('设置已保存'));
       setSettingsOpen(false);
+      showToast(t('设置已保存'));
     } catch (cause) { setSettingsError(message(cause)); }
   };
   const testGlobalAiConfig = async () => {
@@ -1095,16 +1182,24 @@ export function App() {
     setEditLocator(null);
     clearDraft();
   };
-  const deleteSelected = () => {
-    if (selected === null) return;
-    const stepId = steps[selected]?.id;
-    setSteps((old) => old.filter((_, index) => index !== selected));
-    setSelected(null);
+  const deleteStepAt = (targetIndex: number) => {
+    const stepId = steps[targetIndex]?.id;
+    if (!stepId) return;
+    setSteps((old) => old.filter((_, index) => index !== targetIndex));
+    setSelected((current) => {
+      if (current === null) return null;
+      if (current === targetIndex) return null;
+      return current > targetIndex ? current - 1 : current;
+    });
     setReplay(null);
     setActivity(null);
     setActivityLog({});
     setEditLocator(null);
-    if (stepId) setDebugResults((old) => { const next = { ...old }; delete next[stepId]; return next; });
+    setDebugResults((old) => { const next = { ...old }; delete next[stepId]; return next; });
+  };
+  const deleteSelected = () => {
+    if (selected === null) return;
+    deleteStepAt(selected);
   };
   const play = (startIndex = 0) => runTask(startIndex > 0 ? t('从第 {step} 步开始回放…', { step: startIndex + 1 }) : t('正在回放…'), async () => {
     if (!session) throw new Error(t('请先连接设备'));
@@ -1148,30 +1243,28 @@ export function App() {
         </button>
         <span className="toolbar-sep" />
         <div className="toolbar-group">
-          <button onClick={open} title={t('载入脚本')}><FolderOpen />{t('载入')}</button><button onClick={save} disabled={!steps.length} title={t('保存脚本')}><Save />{t('保存 YAML')}</button>
-        </div>
-        <span className="toolbar-sep" />
-        <div className="toolbar-group">
-          <button onClick={openAiDialog} title={t('使用全局 AI 配置导出 CSV 测试用例')}><Sparkles />{t('AI 用例')}</button>
-          <button onClick={() => setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')} title={locale === 'zh-CN' ? 'Switch to English' : '切换到中文'}><Languages />{locale === 'zh-CN' ? 'EN' : '中文'}</button>
-          <button onClick={openSettings} title={t('全局设置')}><Settings2 />{t('设置')}</button>
-        </div>
-        <span className="toolbar-sep" />
-        <div className="toolbar-group">
-          <div className="export-menu" onMouseLeave={() => setExportOpen(false)}>
-            <button className="export-toggle" onClick={() => setExportOpen(!exportOpen)} disabled={!steps.length} title={t('导出脚本为 WebdriverIO、Python 或 Java')}><Code2 />{t('导出脚本')}<ChevronDown /></button>
+          <button onClick={open} title={t('载入脚本')}><FolderOpen /><span>{t('载入')}</span></button>
+          <button onClick={save} disabled={!steps.length} title={t('保存脚本')}><Save /><span>{t('保存 YAML')}</span></button>
+          <div className="export-menu" ref={exportMenuRef}>
+            <button className={`export-toggle ${exportOpen ? 'open' : ''}`} onClick={() => setExportOpen(!exportOpen)} disabled={!steps.length} title={t('导出脚本为 WebdriverIO、Python 或 Java')}><Code2 /><span>{t('导出脚本')}</span><ChevronDown /></button>
             {exportOpen && <div className="export-list">
               <button onClick={() => { setExportOpen(false); void exportJs(); }} disabled={!steps.length}>WebdriverIO JS</button>
               <button onClick={() => { setExportOpen(false); void exportPython(); }} disabled={!steps.length}>Python (Appium)</button>
               <button onClick={() => { setExportOpen(false); void exportJava(); }} disabled={!steps.length}>Java (Appium)</button>
             </div>}
           </div>
-          <button onClick={() => void openLogs()} title={t('查看运行日志和 Appium/WDA 报错')}><FileText />{t('日志')}</button>
-          <button onClick={() => void openDoctor()} title={t('检查应用运行所需的系统和移动设备环境')}><Stethoscope />{t('体检')}</button>
-          <button onClick={openHelp} title={t('查看 Windows、macOS、Linux 的安装与配置帮助')}><CircleHelp />{t('帮助')}</button>
+          <button onClick={openAiDialog} title={t('使用全局 AI 配置导出 CSV 测试用例')}><Sparkles /><span>{t('AI 用例')}</span></button>
         </div>
         <span className="toolbar-sep" />
-        <button className="play" onClick={() => play(0)} disabled={!steps.length || !session || Boolean(busy)} title={t('回放当前录制步骤')}><Play />{t('回放')}</button>
+        <div className="toolbar-group toolbar-utility">
+          <button className="ghost" onClick={() => void openLogs()} title={t('查看运行日志和 Appium/WDA 报错')}><FileText /><span>{t('日志')}</span></button>
+          <button className="ghost" onClick={() => void openDoctor()} title={t('检查应用运行所需的系统和移动设备环境')}><Stethoscope /><span>{t('体检')}</span></button>
+          <button className="ghost" onClick={() => setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')} title={locale === 'zh-CN' ? 'Switch to English' : '切换到中文'}><Languages /><span>{locale === 'zh-CN' ? 'EN' : '中文'}</span></button>
+          <button className="ghost" onClick={openSettings} title={t('全局设置')}><Settings2 /><span>{t('设置')}</span></button>
+          <button className="ghost" onClick={openHelp} title={t('查看 Windows、macOS、Linux 的安装与配置帮助')}><CircleHelp /><span>{t('帮助')}</span></button>
+        </div>
+        <span className="toolbar-sep" />
+        <button className="play" onClick={() => play(0)} disabled={!steps.length || !session || Boolean(busy)} title={t('回放当前录制步骤')}><Play /><span>{t('回放')}</span></button>
       </div>
     </header>
 
@@ -1188,31 +1281,52 @@ export function App() {
         </div>
         {currentDeviceMissing && <p className="device-warning">{t('当前设备已离线或已拔出，请重新连接设备，或点击“发现设备”后选择其他设备。')}</p>}
         <label>{t('设备 UDID')}<input value={config.deviceId} onChange={(e) => setConfig({ ...config, deviceId: e.target.value })} placeholder="emulator-5554 / iPhone UDID" /></label>
-        <label>{t('应用路径（可选）')}<input value={config.app ?? ''} onChange={(e) => setConfig({ ...config, app: e.target.value })} placeholder="/path/to/app.apk" /></label>
-        {config.platform === 'android' ? <><label>APP PACKAGE<input value={config.packageName ?? ''} onChange={(e) => setConfig({ ...config, packageName: e.target.value })} placeholder="com.example.app" /></label><label>APP ACTIVITY<input value={config.activity ?? ''} onChange={(e) => setConfig({ ...config, activity: e.target.value })} placeholder=".MainActivity" /></label></> : <>
-          <label>{t('BUNDLE ID')}<input value={config.bundleId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, bundleId: e.target.value })} placeholder="com.example.app" /></label>
-          <label>{t('XCODE TEAM ID')}<input value={config.xcodeOrgId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, xcodeOrgId: e.target.value })} placeholder="9M49ULVKP2" /></label>
-          <label>{t('签名身份')}<input value={config.xcodeSigningId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, xcodeSigningId: e.target.value })} placeholder="Apple Development" /></label>
-          <label>{t('WDA BUNDLE ID')}<input value={config.wdaBundleId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, wdaBundleId: e.target.value })} placeholder="com.example.WebDriverAgentRunner" /></label>
-          <label className="switch inline-switch" title={t('允许 Xcode 自动注册设备并更新签名')}><input type="checkbox" checked={Boolean(config.allowProvisioning)} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, allowProvisioning: e.target.checked })} />{t('自动注册设备/签名')}</label>
-          <p className="hint">{t('iOS 真机必须填写 Team ID，并在 Xcode 登录对应 Apple 账号；模拟器可以留空。')}</p>
-        </>}
+        <details className="advanced-config">
+          <summary>
+            <ChevronRight className="chevron" />
+            <span>{t('应用与启动参数（可选）')}</span>
+            <em>{advancedConfigCount > 0 ? t('已填 {count} 项', { count: advancedConfigCount }) : t('默认当前前台')}</em>
+          </summary>
+          <div className="advanced-config-body">
+            <label>{t('应用路径（可选）')}<input value={config.app ?? ''} onChange={(e) => setConfig({ ...config, app: e.target.value })} placeholder="/path/to/app.apk" /></label>
+            {config.platform === 'android' ? <><label>APP PACKAGE<input value={config.packageName ?? ''} onChange={(e) => setConfig({ ...config, packageName: e.target.value })} placeholder="com.example.app" /></label><label>APP ACTIVITY<input value={config.activity ?? ''} onChange={(e) => setConfig({ ...config, activity: e.target.value })} placeholder=".MainActivity" /></label></> : <>
+              <label>{t('BUNDLE ID')}<input value={config.bundleId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, bundleId: e.target.value })} placeholder="com.example.app" /></label>
+              <label>{t('XCODE TEAM ID')}<input value={config.xcodeOrgId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, xcodeOrgId: e.target.value })} placeholder="9M49ULVKP2" /></label>
+              <label>{t('签名身份')}<input value={config.xcodeSigningId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, xcodeSigningId: e.target.value })} placeholder="Apple Development" /></label>
+              <label>{t('WDA BUNDLE ID')}<input value={config.wdaBundleId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, wdaBundleId: e.target.value })} placeholder="com.example.WebDriverAgentRunner" /></label>
+              <label className="switch inline-switch" title={t('允许 Xcode 自动注册设备并更新签名')}><input type="checkbox" checked={Boolean(config.allowProvisioning)} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, allowProvisioning: e.target.checked })} />{t('自动注册设备/签名')}</label>
+              <p className="hint">{t('iOS 真机必须填写 Team ID，并在 Xcode 登录对应 Apple 账号；模拟器可以留空。')}</p>
+            </>}
+          </div>
+        </details>
         {iosBlocked && <p className="platform-warning">{t('当前操作系统不支持 iOS 自动化，请切换到 Android，或改用 macOS。')}</p>}
-        <div className="connect-row"><button className="primary" onClick={session ? disconnect : connect} disabled={!session && iosBlocked} title={!session && iosBlocked ? t('当前操作系统不支持 iOS 自动化') : undefined}>{session ? <><Unplug />{session.attached ? t('脱离会话') : t('断开设备')}</> : <><Radio />{t('连接设备')}</>}</button><button className="discover" onClick={() => void refreshDevices(true)} disabled={discoveringDevices} title={t('立即扫描 USB 和局域网设备')}><RefreshCw className={discoveringDevices ? 'spin' : ''} />{discoveringDevices ? t('发现中…') : t('发现设备')}</button></div>
+        <div className="connect-row">
+          <button className="primary" onClick={session ? disconnect : connect} disabled={Boolean(busy) || (!session && iosBlocked)} title={!session && iosBlocked ? t('当前操作系统不支持 iOS 自动化') : undefined}>
+            {busy && !replaying && (busy === t('正在建立 Appium 会话…') || busy === t('正在断开…'))
+              ? <><RefreshCw className="spin" />{session ? t('正在断开…') : t('正在连接…')}</>
+              : session
+                ? <><Unplug />{session.attached ? t('脱离会话') : t('断开设备')}</>
+                : <><Radio />{t('连接设备')}</>}
+          </button>
+          <button className="discover" onClick={() => void refreshDevices(true)} disabled={discoveringDevices} title={t('立即扫描 USB 和局域网设备')}><RefreshCw className={discoveringDevices ? 'spin' : ''} />{discoveringDevices ? t('发现中…') : t('发现设备')}</button>
+        </div>
         <button className="attach-session" onClick={openAttachDialog} disabled={Boolean(busy)}><MonitorSmartphone />{t('附加已有 Appium 会话')}</button>
         <div className="divider" />
         <PanelTitle index="02" title={t('动作控制')} icon={<Send />} />
-        <div className="input-action"><input value={inputValue} onChange={(e) => setInputValue(e.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && inputValue && !busy) { event.preventDefault(); void addInput(); } }} placeholder={t('选择目标后输入文本')} /><button onClick={addInput} disabled={!session || !inputValue}><ChevronRight /></button></div>
-        <div className="dpad"><button onClick={() => addGesture('up')}><ArrowUp /></button><button onClick={() => addGesture('left')}><ArrowLeft /></button><button className="back" onClick={addBack}><Undo2 /></button><button onClick={() => addGesture('right')}><ArrowRight /></button><button onClick={() => addGesture('down')}><ArrowDown /></button></div>
-        <div className="gesture-row">
-          <button onClick={() => void runGesture('doubleTap')} disabled={!session || !selectedTarget} title={t('双击当前选中步骤的目标')}><MousePointerClick />{t('双击')}</button>
-          <button onClick={() => void runGesture('longPress')} disabled={!session || !selectedTarget} title={t('长按当前选中步骤的目标')}><Hand />{t('长按')}</button>
-          <button onClick={() => void runGesture('pinchOut')} disabled={!session} title={t('双指放大，优先作用于选中目标')}><ZoomIn />{t('放大')}</button>
-          <button onClick={() => void runGesture('pinchIn')} disabled={!session} title={t('双指缩小，优先作用于选中目标')}><ZoomOut />{t('缩小')}</button>
+        <div className="input-action"><input value={inputValue} onChange={(e) => setInputValue(e.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && inputValue && !busy) { event.preventDefault(); void addInput(); } }} placeholder={t('选择目标后输入文本')} /><button onClick={addInput} disabled={!session || !inputValue || Boolean(busy)}><Send />{t('发送')}</button></div>
+        <div className="dpad">
+          <button onClick={() => addGesture('up')} disabled={!session || Boolean(busy)} title={t('上')}><ArrowUp /></button>
+          <button onClick={() => addGesture('left')} disabled={!session || Boolean(busy)} title={t('左')}><ArrowLeft /></button>
+          <button className="back" onClick={addBack} disabled={!session || Boolean(busy)} title={t('返回')}><Undo2 /></button>
+          <button onClick={() => addGesture('right')} disabled={!session || Boolean(busy)} title={t('右')}><ArrowRight /></button>
+          <button onClick={() => addGesture('down')} disabled={!session || Boolean(busy)} title={t('下')}><ArrowDown /></button>
         </div>
-        <button className={`pick-toggle ${picking ? 'active' : ''}`} onClick={() => { setPicking(!picking); if (picking) { setPicked(null); setEditLocator(null); } }} disabled={!session} title={t('开启后点击设备画面只读取控件定位器，不会操作设备')}>
-          <Crosshair />{picking ? t('拾取中：点击画面读取定位') : t('开启元素拾取（不操作设备）')}
-        </button>
+        <div className="gesture-row">
+          <button onClick={() => void runGesture('doubleTap')} disabled={!session || !selectedTarget || Boolean(busy)} title={t('双击当前选中步骤的目标')}><MousePointerClick />{t('双击')}</button>
+          <button onClick={() => void runGesture('longPress')} disabled={!session || !selectedTarget || Boolean(busy)} title={t('长按当前选中步骤的目标')}><Hand />{t('长按')}</button>
+          <button onClick={() => void runGesture('pinchOut')} disabled={!session || Boolean(busy)} title={t('双指放大，优先作用于选中目标')}><ZoomIn />{t('放大')}</button>
+          <button onClick={() => void runGesture('pinchIn')} disabled={!session || Boolean(busy)} title={t('双指缩小，优先作用于选中目标')}><ZoomOut />{t('缩小')}</button>
+        </div>
         <button className="source-refresh" onClick={() => void refreshSourceTree()} disabled={!session || Boolean(busy)} title={t('iOS 页面切换后请刷新控件树，保证新页面定位器准确')}>
           <RefreshCw />{t('刷新控件树')}
         </button>
@@ -1224,19 +1338,34 @@ export function App() {
         <div className="mirror-head"><PanelTitle index="03" title={t('实时设备画面')} icon={<Radio />} /><button onClick={refresh} disabled={!session}><RefreshCw />{session?.video === 'none' ? t('刷新截图') : t('重连画面')}</button></div>
         <div className="stage">
           <div className="grid-lines" />
-          {session ? <div className="phone" style={{ aspectRatio: `${session.width} / ${session.height}`, '--phone-ratio': String(session.width / session.height) } as unknown as React.CSSProperties}>
-            <div className="speaker" />
+          {session ? <div className={`phone ${recording ? 'is-recording' : ''}`} style={{ aspectRatio: `${session.width} / ${session.height}`, '--phone-ratio': String(session.width / session.height) } as unknown as React.CSSProperties}>
             {session.video === 'none'
               ? initialShot ? <img className="static-mirror" src={`data:image/png;base64,${initialShot}`} alt={t('附加会话截图')} draggable={false} /> : <div className="static-mirror-empty"><RefreshCw /><span>{t('附加会话暂无截图')}</span><button onClick={() => void refresh()} disabled={Boolean(busy)}>{t('刷新截图')}</button></div>
               : session.platform === 'android'
                 ? <AndroidVideo nonce={streamNonce} initialShot={initialShot} setStreamStatus={setStreamStatus} setError={setError} />
                 : <IosVideo key={`ios-${streamNonce}`} nonce={streamNonce} setStreamStatus={setStreamStatus} setError={setError} />}
             <div className={`touch-layer ${picking ? 'picking' : ''}`} onClick={tapScreen} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag} />
+            {touchRipple && <div key={touchRipple.id} className="touch-ripple" style={{ left: `${touchRipple.xPct}%`, top: `${touchRipple.yPct}%` }} />}
+            {dragTrace && <svg className="drag-trace" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              <line x1={dragTrace.startX} y1={dragTrace.startY} x2={dragTrace.endX} y2={dragTrace.endY} />
+              <circle className="drag-start" cx={dragTrace.startX} cy={dragTrace.startY} r="1.8" />
+              <circle className="drag-end" cx={dragTrace.endX} cy={dragTrace.endY} r="2.2" />
+            </svg>}
+            {!picked && !elementHighlight && selectedTarget?.bounds && <div className="step-highlight" style={{ left: `${selectedTarget.bounds.x / session.width * 100}%`, top: `${selectedTarget.bounds.y / session.height * 100}%`, width: `${selectedTarget.bounds.width / session.width * 100}%`, height: `${selectedTarget.bounds.height / session.height * 100}%` }} />}
+            {!picked && !elementHighlight && !selectedTarget?.bounds && selectedTarget?.coordinate && <div className="step-point" style={{ left: `${selectedTarget.coordinate.xRatio * 100}%`, top: `${selectedTarget.coordinate.yRatio * 100}%` }} />}
             {picked?.target.bounds && <div className="pick-box" style={{ left: `${picked.target.bounds.x / session.width * 100}%`, top: `${picked.target.bounds.y / session.height * 100}%`, width: `${picked.target.bounds.width / session.width * 100}%`, height: `${picked.target.bounds.height / session.height * 100}%` }} />}
             {elementHighlight && <div className="element-highlight" style={{ left: `${elementHighlight.x / session.width * 100}%`, top: `${elementHighlight.y / session.height * 100}%`, width: `${elementHighlight.width / session.width * 100}%`, height: `${elementHighlight.height / session.height * 100}%` }} />}
+            {recording && <div className="rec-badge"><i />{t('录制中')}</div>}
             {picking && <div className="pick-hint"><Crosshair />{t('元素拾取中 · 点击画面只读取定位器')}</div>}
             {streamStatus !== 'playing' && <div className="stream-state"><RefreshCw />{streamStatus === 'failed' ? t('视频流连接失败，请重连画面') : t('正在连接实时视频流…')}</div>}
-          </div> : <div className="empty-device"><Smartphone /><b>{t('尚未连接设备')}</b><span>{t('选择 {platform} 设备后建立 Appium 会话', { platform: iosSupported ? 'Android / iOS' : 'Android' })}</span></div>}
+          </div> : <div className="empty-device">
+            <Smartphone />
+            <b>{t('尚未连接设备')}</b>
+            <span>{onlineDeviceCount > 0
+              ? t('已检测到 {count} 台在线设备，请在左侧选择设备并点击“连接设备”', { count: onlineDeviceCount })
+              : t('选择 {platform} 设备后建立 Appium 会话', { platform: iosSupported ? 'Android / iOS' : 'Android' })}</span>
+            <small>{t('在左侧选择或连接设备后即可实时操控与录制')}</small>
+          </div>}
           {replaying && runningStep
             ? <div className="replay-hud">
                 <div className="replay-hud-head"><span>{replay?.startIndex ? t('从第 {step} 步', { step: replay.startIndex + 1 }) : t('正在执行')}</span><b>{String(executedDone).padStart(2, '0')} / {String(executedTotal).padStart(2, '0')}</b></div>
@@ -1263,7 +1392,7 @@ export function App() {
         <div className="steps-count"><b>{String(steps.length).padStart(2, '0')}</b><span>{t('已记录步骤')}</span><button className="clear-record" onClick={requestClear} disabled={!steps.length || replaying || Boolean(busy)} title={t('清空当前记录并删除本地缓存')}><Trash2 />{t('清空')}</button></div>
         {restoredAt && <div className="draft-note"><RefreshCw /><span>{t('已恢复 {time} 的缓存记录', { time: new Date(restoredAt).toLocaleTimeString() })}</span><button onClick={() => setRestoredAt(null)}>{t('知道了')}</button></div>}
         <details className="replay-settings">
-          <summary><Settings2 />{t('回放策略')}<em>{t('默认等待 {seconds}s · 重试 {retries}', { seconds: Math.round(settings.timeout / 1000), retries: settings.retries })}</em></summary>
+          <summary><ChevronRight className="chevron" /><Settings2 />{t('回放策略')}<em>{t('默认等待 {seconds}s · 重试 {retries}', { seconds: Math.round(settings.timeout / 1000), retries: settings.retries })}</em></summary>
           <div className="replay-settings-grid">
             <label title={t('单个步骤等待控件/条件就绪的总上限，包含重试时间')}>{t('单步等待上限（秒）')}<input type="number" min={1} max={120} value={Math.round(settings.timeout / 1000)} disabled={replaying} onChange={(event) => setSettings({ ...settings, timeout: clampNumber(event.target.value, 1, 120) * 1000 })} /></label>
             <label title={t('仅用于输入/校验等可安全重试的动作失败；元素等待本身会持续轮询到上限')}>{t('动作重试次数')}<input type="number" min={0} max={10} value={settings.retries} disabled={replaying} onChange={(event) => setSettings({ ...settings, retries: clampNumber(event.target.value, 0, 10) })} /></label>
@@ -1287,18 +1416,71 @@ export function App() {
           const result = replayResults[index];
           const debug = debugResults[step.id];
           const warning = 'target' in step ? step.target?.warning : undefined;
-          return <button
+          const isDragTarget = dragOverIndex === index && dragIndex !== null && dragIndex !== index;
+          return <div
             key={step.id}
+            role="button"
+            tabIndex={0}
             ref={(element) => { stepRefs.current[index] = element; }}
             draggable={!replaying && !busy}
-            className={`step ${selected === index ? 'selected' : ''} ${result?.status ?? ''} ${runningIndex === index ? 'current' : ''} ${dragIndex === index ? 'dragging' : ''} ${dragOverIndex === index && dragIndex !== null ? 'drag-over' : ''}`}
+            className={`step ${selected === index ? 'selected' : ''} ${result?.status ?? ''} ${runningIndex === index ? 'current' : ''} ${dragIndex === index ? 'dragging' : ''} ${isDragTarget ? (dragOverPos === 'before' ? 'drag-over drag-before' : 'drag-over drag-after') : ''}`}
             title={[debug?.message ?? result?.message, warning, t('拖动可排序')].filter(Boolean).join(' · ')}
             onClick={() => { setSelected(index); setPicked(null); setEditLocator(null); setNoteEdit(null); }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                setSelected(index); setPicked(null); setEditLocator(null); setNoteEdit(null);
+              }
+            }}
             onDragStart={(event) => { if (replaying || busy) { event.preventDefault(); return; } setDragIndex(index); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', String(index)); }}
-            onDragOver={(event) => { if (dragIndex === null) return; event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDragOverIndex(index); }}
-            onDrop={(event) => { event.preventDefault(); if (dragIndex !== null) moveStep(dragIndex, index); setDragIndex(null); setDragOverIndex(null); }}
+            onDragOver={(event) => {
+              if (dragIndex === null) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = 'move';
+              const rect = event.currentTarget.getBoundingClientRect();
+              const pos: 'before' | 'after' = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+              setDragOverIndex(index);
+              setDragOverPos(pos);
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              if (dragIndex !== null && dragIndex !== index) {
+                let targetIndex = index;
+                if (dragIndex < index && dragOverPos === 'before') targetIndex = index - 1;
+                else if (dragIndex > index && dragOverPos === 'after') targetIndex = index + 1;
+                moveStep(dragIndex, targetIndex);
+              }
+              setDragIndex(null);
+              setDragOverIndex(null);
+            }}
             onDragEnd={() => { setDragIndex(null); setDragOverIndex(null); }}
-          ><span className="step-index">{String(index + 1).padStart(2, '0')}</span><span className="step-body"><span className="step-title"><GripVertical /><b>{t(actionNames[step.action])}</b></span><small>{localizeGeneratedText(locale, step.description)}</small>{warning && <small className="step-warning">{t('定位风险')}</small>}{step.note && <small className="step-note">{t('备注：{note}', { note: step.note })}</small>}{debug ? <em className={debug.status}>{t('调试 · {status}', { status: debugLabel(debug, t) })}</em> : result && <em className={result.status}>{runningIndex === index && activeActivity ? activeActivity.message : resultLabel(result, t)}</em>}</span><i /></button>;
+          >
+            <span className="step-index">{String(index + 1).padStart(2, '0')}</span>
+            <span className="step-body">
+              <span className="step-title"><GripVertical /><b>{t(actionNames[step.action])}</b></span>
+              <small>{localizeGeneratedText(locale, step.description)}</small>
+              {warning && <small className="step-warning">{t('定位风险')}</small>}
+              {step.note && <small className="step-note">{t('备注：{note}', { note: step.note })}</small>}
+              {debug ? <em className={debug.status}>{t('调试 · {status}', { status: debugLabel(debug, t) })}</em> : result && <em className={result.status}>{runningIndex === index && activeActivity ? activeActivity.message : resultLabel(result, t)}</em>}
+            </span>
+            <span className="step-quick-actions">
+              <button
+                type="button"
+                className="step-quick-btn"
+                title={t('快捷调试此步')}
+                disabled={!session || replaying || Boolean(busy)}
+                onClick={(event) => { event.stopPropagation(); setSelected(index); void debugStep(step); }}
+              ><Play />{t('调试')}</button>
+              <button
+                type="button"
+                className="step-quick-btn danger"
+                title={t('删除此步骤')}
+                disabled={replaying || Boolean(busy)}
+                onClick={(event) => { event.stopPropagation(); deleteStepAt(index); }}
+              ><Trash2 />{t('删除')}</button>
+            </span>
+            <i />
+          </div>;
         }) : <div className="empty-steps">{t('操作设备后，步骤会出现在这里。')}</div>}</div>
       </aside>
 
@@ -1314,8 +1496,8 @@ export function App() {
           <div className="inspector-head">
             <b>{t('拾取结果 · {label}', { label: picked.target.label || t('目标') })}</b>
             <div className="inspector-actions">
-              <button title={t('编辑定位器')} onClick={() => startEditLocator('picked', picked.target)} disabled={!picked.target.locator || Boolean(busy)}><Pencil /></button>
-              <button title={t('清除拾取结果')} onClick={() => { setPicked(null); setEditLocator(null); }}><XCircle /></button>
+              <button title={t('编辑定位器')} onClick={() => startEditLocator('picked', picked.target)} disabled={!picked.target.locator || Boolean(busy)}><Pencil />{t('编辑')}</button>
+              <button title={t('清除拾取结果')} onClick={() => { setPicked(null); setEditLocator(null); }}><XCircle />{t('关闭')}</button>
             </div>
           </div>
           {editLocator?.mode === 'picked' ? <LocatorEditor value={editLocator} onApply={applyLocatorEdit} onCancel={() => setEditLocator(null)} /> : <>
@@ -1349,10 +1531,10 @@ export function App() {
           <div className="inspector-head">
             <b>{localizeGeneratedText(locale, selectedStep.description)}</b>
             <div className="inspector-actions">
-              <button title={t('按记录坐标重新识别元素')} onClick={() => void reanalyzeSelected()} disabled={!session || !selectedTarget?.coordinate || Boolean(busy)}><Crosshair /></button>
-              <button title={t('编辑定位器')} onClick={() => selectedTarget && startEditLocator('step', selectedTarget)} disabled={!selectedTarget?.locator || Boolean(busy)}><Pencil /></button>
-              <button title={t('关闭检查器')} onClick={() => setSelected(null)}><XCircle /></button>
-              <button title={t('删除此步骤')} onClick={deleteSelected}><Trash2 /></button>
+              <button title={t('按记录坐标重新识别元素')} onClick={() => void reanalyzeSelected()} disabled={!session || !selectedTarget?.coordinate || Boolean(busy)}><Crosshair />{t('重识')}</button>
+              <button title={t('编辑定位器')} onClick={() => selectedTarget && startEditLocator('step', selectedTarget)} disabled={!selectedTarget?.locator || Boolean(busy)}><Pencil />{t('编辑')}</button>
+              <button title={t('关闭检查器')} onClick={() => setSelected(null)}><XCircle />{t('关闭')}</button>
+              <button title={t('删除此步骤')} onClick={deleteSelected}><Trash2 />{t('删除')}</button>
             </div>
           </div>
           {editLocator?.mode === 'step' ? <LocatorEditor value={editLocator} onApply={applyLocatorEdit} onCancel={() => setEditLocator(null)} /> : selectedTarget ? <>
@@ -1380,27 +1562,27 @@ export function App() {
               ? <LabelEditor name={t('备注')} allowEmpty value={noteEdit.value} onChange={(value) => setNoteEdit({ value })} onApply={applyNoteEdit} onCancel={() => setNoteEdit(null)} />
               : <KeyValue name={t('备注')} value={selectedStep.note ?? '—'} copy={selectedStep.note} onEdit={() => startEditNote(selectedStep)} />}
           {associatedAssertions.length > 0 && <div className="associated-assertions">
-            <b>关联断言 · {associatedAssertions.length}</b>
+            <b>{t('关联断言 · {count}', { count: associatedAssertions.length })}</b>
             {associatedAssertions.map(({ index, step }) => <button key={step.id} onClick={() => setSelected(index)}>
-              <span>{conditionNames[step.condition ?? 'exists']}</span>
-              <small>{step.description}</small>
+              <span>{t(conditionNames[step.condition ?? 'exists'])}</span>
+              <small>{localizeGeneratedText(locale, step.description)}</small>
             </button>)}
           </div>}
           {selectedStep.action === 'wait' && (
             <div className="assertion-edit">
-              <b className="assertion-heading">断言设置</b>
-              <label>断言条件
+              <b className="assertion-heading">{t('断言设置')}</b>
+              <label>{t('断言条件')}
                 <select value={selectedStep.condition ?? 'exists'} onChange={(event) => patchSelectedWait({ condition: event.target.value as WaitCondition })}>
-                  {Object.entries(conditionNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  {Object.entries(conditionNames).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
                 </select>
               </label>
               {selectedStep.condition === 'text' && <>
-                <label>期望文本<input value={selectedStep.expect ?? ''} onChange={(event) => patchSelectedWait({ expect: event.target.value })} placeholder="要匹配的文本" /></label>
-                <label>匹配方式<select value={selectedStep.match ?? 'contains'} onChange={(event) => patchSelectedWait({ match: event.target.value as TextMatch })}>
-                  <option value="contains">包含</option><option value="equals">等于</option><option value="regex">正则</option>
+                <label>{t('期望文本')}<input value={selectedStep.expect ?? ''} onChange={(event) => patchSelectedWait({ expect: event.target.value })} placeholder={t('要匹配的文本')} /></label>
+                <label>{t('匹配方式')}<select value={selectedStep.match ?? 'contains'} onChange={(event) => patchSelectedWait({ match: event.target.value as TextMatch })}>
+                  <option value="contains">{t('包含')}</option><option value="equals">{t('等于')}</option><option value="regex">{t('正则')}</option>
                 </select></label>
               </>}
-              <label>超时（秒）<input type="number" min={1} max={120} value={Math.round(selectedStep.timeout / 1000)} onChange={(event) => patchSelectedWait({ timeout: clampNumber(event.target.value, 1, 120) * 1000 })} /></label>
+              <label>{t('超时（秒）')}<input type="number" min={1} max={120} value={Math.round(selectedStep.timeout / 1000)} onChange={(event) => patchSelectedWait({ timeout: clampNumber(event.target.value, 1, 120) * 1000 })} /></label>
             </div>
           )}
           {selectedStep.action !== 'wait' && <AssertionBar
@@ -1414,20 +1596,20 @@ export function App() {
             busy={Boolean(busy)}
           />}
           <div className="debug-row">
-            <button onClick={() => void debugStep(selectedStep)} disabled={!session || replaying || Boolean(busy)} title="只回放当前这一条步骤，用于快速验证"><Bug />调试此步</button>
-            <button onClick={() => void play(selected ?? 0)} disabled={!session || replaying || Boolean(busy)} title="从当前步骤开始回放，前面的步骤不执行"><Play />从此步回放</button>
+            <button onClick={() => void debugStep(selectedStep)} disabled={!session || replaying || Boolean(busy)} title={t('只回放当前这一条步骤，用于快速验证')}><Bug />{t('调试此步')}</button>
+            <button onClick={() => void play(selected ?? 0)} disabled={!session || replaying || Boolean(busy)} title={t('从当前步骤开始回放，前面的步骤不执行')}><Play />{t('从此步回放')}</button>
             {selectedDebug && <span className={`debug-state ${selectedDebug.status}`}>{selectedDebug.status === 'running' && <RefreshCw />}{debugLabel(selectedDebug, t)}</span>}
           </div>
           {selectedTarget?.candidates?.length ? <CandidateList target={selectedTarget} busy={Boolean(busy)} onChoose={chooseLocator} onVerify={verifySelected} /> : null}
           {selected !== null && replayResults[selected] && <>
-            <KeyValue name="回放结果" value={resultLabel(replayResults[selected], t)} />
-            <KeyValue name="回放耗时" value={formatDuration(replayResults[selected].duration)} />
-            {replayResults[selected].retried !== undefined && <KeyValue name="重试次数" value={String(replayResults[selected].retried)} />}
-            {replayResults[selected].waited !== undefined && <KeyValue name="等待耗时" value={formatDuration(replayResults[selected].waited)} />}
-            {replayResults[selected].message && <KeyValue name="失败原因" value={replayResults[selected].message ?? ''} copy={replayResults[selected].message} />}
+            <KeyValue name={t('回放结果')} value={resultLabel(replayResults[selected], t)} />
+            <KeyValue name={t('回放耗时')} value={formatDuration(replayResults[selected].duration)} />
+            {replayResults[selected].retried !== undefined && <KeyValue name={t('重试次数')} value={String(replayResults[selected].retried)} />}
+            {replayResults[selected].waited !== undefined && <KeyValue name={t('等待耗时')} value={formatDuration(replayResults[selected].waited)} />}
+            {replayResults[selected].message && <KeyValue name={t('失败原因')} value={replayResults[selected].message ?? ''} copy={replayResults[selected].message} />}
           </>}
           {selected !== null && activityLog[selected]?.length > 0 && <div className="replay-log">{activityLog[selected].map((line, index) => <span key={`${index}-${line}`}>{line}</span>)}</div>}
-        </div> : <div className="empty-inspector"><Crosshair /><b>{picking ? '元素拾取中' : '选择一个步骤'}</b><span>{picking ? '点击设备画面，只读取控件定位器，不会操作设备' : '点击左侧步骤，查看定位器候选、回放结果和断言入口'}</span></div>}
+        </div> : <div className="empty-inspector"><Crosshair /><b>{picking ? t('元素拾取中') : t('选择一个步骤')}</b><span>{picking ? t('点击设备画面，只读取控件定位器，不会操作设备') : t('点击左侧步骤，查看定位器候选、回放结果和断言入口')}</span></div>}
         </>}
       </aside>
     </section>
@@ -1497,6 +1679,7 @@ export function App() {
       onHelp={openHelp}
     />}
     {logsOpen && <LogDialog lines={logs} path={logPath} onClose={() => setLogsOpen(false)} onRefresh={() => void openLogs()} />}
+    {toast && <div key={toast.id} className="toast" role="status" aria-live="polite"><CheckCircle2 /><span>{toast.text}</span></div>}
     {(error || logs.length > 0) && <footer className={error ? 'console error' : 'console'}><b>{error ? t('执行失败') : 'Appium'}</b><span>{error || logs.at(-1)}</span>{error && <button onClick={() => setError('')}>{t('关闭')}</button>}</footer>}
   </main>;
 }
@@ -1609,16 +1792,22 @@ function ElementTreePanel({ session, onHighlight }: { session: SessionState | nu
       setNotice(t('已点击选中元素'));
     } catch (cause) { setError(errorText(locale, cause)); }
   };
-  const copy = (value: string) => { void navigator.clipboard.writeText(value).catch(() => undefined); };
 
   if (!session) return <div className="empty-inspector"><Crosshair /><b>{t('尚未连接设备')}</b><span>{t('连接或附加 Appium 会话后可浏览元素树')}</span></div>;
-  return <div className="inspector-body tree-panel">
+  const totalNodes = data?.nodes.length ?? 0;
+  return <div className={`inspector-body tree-panel ${selected ? 'has-detail' : ''}`}>
     <div className="tree-toolbar">
-      <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('搜索类型、name、label、resource-id…')} />
-      <button onClick={() => void load()} disabled={loading} title={t('刷新 page source')}><RefreshCw className={loading ? 'spin' : ''} /></button>
+      <div className="tree-search">
+        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('搜索类型、name、label、resource-id…')} />
+        {query && <button type="button" className="tree-search-clear" title={t('清空搜索')} onClick={() => setQuery('')}><X /></button>}
+      </div>
+      <button onClick={() => void load()} disabled={loading} title={t('刷新 page source')}><RefreshCw className={loading ? 'spin' : ''} />{t('刷新')}</button>
       <button onClick={() => setExpanded(new Set((data?.nodes ?? []).map((node) => node.id)))} disabled={!data}>{t('展开')}</button>
       <button onClick={() => setExpanded(new Set(['root']))} disabled={!data}>{t('收起')}</button>
     </div>
+    {data && <div className="tree-meta">
+      <span>{query.trim() ? t('命中 {matched} / {total}', { matched: rows.length, total: totalNodes }) : t('共 {total} 个节点', { total: totalNodes })}</span>
+    </div>}
     {(error || notice) && <p className={error ? 'ai-error' : 'ai-notice'}>{error || notice}</p>}
     <div className="tree-list">
       {loading && !data && <div className="doctor-loading"><RefreshCw />{t('正在读取控件树…')}</div>}
@@ -1639,12 +1828,12 @@ function ElementTreePanel({ session, onHighlight }: { session: SessionState | nu
     {selected && <div className="tree-detail">
       <div className="tree-detail-head">
         <b>{shortElementType(selected.type)}</b>
-        <button onClick={() => copy(JSON.stringify(selected.attributes, null, 2))}><Copy /></button>
+        <CopyButton value={JSON.stringify(selected.attributes, null, 2)} title="复制属性 JSON" label={t('复制属性')} />
       </div>
       <div className="tree-detail-actions">
         <button onClick={() => void analyze(selected)} disabled={analyzing}>{analyzing ? <RefreshCw className="spin" /> : <Crosshair />}{t('生成定位器')}</button>
         <button onClick={() => void tapSelected()} disabled={!selected.bounds}><Play />{t('点击元素')}</button>
-        {analysis?.locator && <button onClick={() => copy(analysis.locator!.value)}><Copy />{t('复制定位器')}</button>}
+        {analysis?.locator && <CopyButton value={analysis.locator.value} title="复制定位器" label={t('复制定位器')} />}
       </div>
       {analysis?.locator && <div className="tree-locator"><span>{analysis.locator.strategy}</span><code>{analysis.locator.value}</code></div>}
       {analysis?.candidates?.length ? <div className="tree-candidates">
@@ -1652,7 +1841,7 @@ function ElementTreePanel({ session, onHighlight }: { session: SessionState | nu
           <em>{t(candidate.role === 'recommended' ? '推荐' : candidate.role === 'alternative' ? '可用' : '脆弱')}</em>
           <span>{candidate.locator.strategy}</span>
           <code>{candidate.locator.value}</code>
-          <button onClick={() => copy(candidate.locator.value)}><Copy /></button>
+          <CopyButton value={candidate.locator.value} title="复制定位值" />
         </div>)}
       </div> : null}
       <div className="tree-attrs">
@@ -1684,6 +1873,7 @@ function MultiWorkspace({ onClose, onSessionReleased }: { onClose: () => void; o
   const [text, setText] = useState('');
   const [results, setResults] = useState<MultiActionResult[]>([]);
   const [streamNonce, setStreamNonce] = useState(1);
+  const [compactGrid, setCompactGrid] = useState(false);
   const statusRef = useRef<MultiSessionStatus | null>(null);
   const active = status?.active ?? false;
   const iosSupported = !system || system.capabilities.ios;
@@ -1691,6 +1881,17 @@ function MultiWorkspace({ onClose, onSessionReleased }: { onClose: () => void; o
   const selectedDevices = available.filter((device) => selected.includes(device.id));
   const mixed = new Set(selectedDevices.map((device) => device.platform)).size > 1;
   const selectedHasIos = selectedDevices.some((device) => device.platform === 'ios');
+
+  const closeRef = useRef<() => Promise<void>>(async () => undefined);
+  useEffect(() => {
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (mixedConfirm) { setMixedConfirm(false); return; }
+      if (!busy) void closeRef.current();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [mixedConfirm, busy]);
 
   useEffect(() => { statusRef.current = status; }, [status]);
   useEffect(() => window.studio.onDevices((found) => setDevices(found)), []);
@@ -1843,6 +2044,7 @@ function MultiWorkspace({ onClose, onSessionReleased }: { onClose: () => void; o
     setText('');
     void act({ action: 'text', text: value });
   };
+  closeRef.current = close;
 
   return <div className="multi-overlay">
     <div className="multi-shell">
@@ -1850,10 +2052,18 @@ function MultiWorkspace({ onClose, onSessionReleased }: { onClose: () => void; o
         <div className="multi-title"><LayoutGrid /><div><b>{t('多端同步')}</b><span>{active ? t('{count} 台设备 · 操作会广播到所有参与同步的设备', { count: status?.devices.length ?? 0 }) : t('选择设备并建立同步会话')}</span></div></div>
         <div className="multi-header-actions">
           {active && <>
-            <button onClick={() => void setAllLive(true)}>{t('全部实时')}</button>
-            <button onClick={() => void setAllLive(false)}>{t('全部关闭')}</button>
-            <button onClick={() => void setAllSync(true)}>{t('全部同步')}</button>
-            <button onClick={() => void setAllSync(false)}>{t('全部暂停')}</button>
+            <div className="multi-action-group">
+              <button onClick={() => void setAllLive(true)}>{t('全部实时')}</button>
+              <button onClick={() => void setAllLive(false)}>{t('全部关闭')}</button>
+            </div>
+            <div className="multi-action-group">
+              <button onClick={() => void setAllSync(true)}>{t('全部同步')}</button>
+              <button onClick={() => void setAllSync(false)}>{t('全部暂停')}</button>
+            </div>
+            <div className="multi-action-group">
+              <button className={!compactGrid ? 'active' : ''} onClick={() => setCompactGrid(false)}>{t('标准视图')}</button>
+              <button className={compactGrid ? 'active' : ''} onClick={() => setCompactGrid(true)}>{t('紧凑视图')}</button>
+            </div>
             <button onClick={() => setStreamNonce((value) => value + 1)}><RefreshCw />{t('重连画面')}</button>
             <button className="danger" onClick={() => void stopSession()} disabled={Boolean(busy)}>{t('停止同步')}</button>
           </>}
@@ -1895,7 +2105,7 @@ function MultiWorkspace({ onClose, onSessionReleased }: { onClose: () => void; o
           <button className="primary" onClick={requestStart} disabled={Boolean(busy) || selectedDevices.length === 0}>{t('开始多端同步')}</button>
         </div>
       </div> : <div className="multi-workspace">
-        <div className="multi-grid">
+        <div className={`multi-grid ${compactGrid ? 'compact' : ''}`}>
           {status?.devices.map((device) => <MultiDeviceCard
             key={device.deviceId}
             device={device}
@@ -1913,7 +2123,7 @@ function MultiWorkspace({ onClose, onSessionReleased }: { onClose: () => void; o
         <div className="multi-actions">
           <button onClick={() => void act({ action: 'back' })}><ArrowLeft />{t('返回')}</button>
           <input value={text} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); sendText(); } }} placeholder={t('向所有参与同步设备输入文本')} />
-          <button onClick={sendText} disabled={!text.trim()}><Send /></button>
+          <button onClick={sendText} disabled={!text.trim()}><Send />{t('发送')}</button>
           <button onClick={() => void act({ action: 'key', key: 'backspace' })}><Keyboard />{t('退格')}</button>
           <button onClick={() => void act({ action: 'key', key: 'enter' })}>{t('回车')}</button>
           <button onClick={() => void act({ action: 'key', key: 'delete' })}>{t('删除')}</button>
@@ -1954,8 +2164,12 @@ function MultiDeviceCard({ device, active, shot, nonce, onActivate, onToggleLive
   const initialShotRef = useRef<string | null>(shot ?? null);
   const [streamStatus, setStreamStatus] = useState<'idle' | 'loading' | 'playing' | 'failed'>('loading');
   const [streamError, setStreamError] = useState('');
+  const [ripple, setRipple] = useState<{ id: number; xPct: number; yPct: number } | null>(null);
+  const [trace, setTrace] = useState<{ startX: number; startY: number; endX: number; endY: number } | null>(null);
+  const rippleTimerRef = useRef<number | null>(null);
   const screenshot = useCallback(() => window.studio.multiScreenshot(device.deviceId), [device.deviceId]);
   useEffect(() => { setStreamStatus('loading'); setStreamError(''); }, [device.live, device.online, nonce]);
+  useEffect(() => () => { if (rippleTimerRef.current !== null) window.clearTimeout(rippleTimerRef.current); }, []);
   const ratioNumber = device.width > 0 && device.height > 0 ? device.width / device.height : 375 / 812;
   const phoneStyle = { '--ratio': String(ratioNumber), aspectRatio: device.width > 0 && device.height > 0 ? `${device.width} / ${device.height}` : '375 / 812' } as React.CSSProperties;
   const point = (clientX: number, clientY: number) => {
@@ -1976,15 +2190,28 @@ function MultiDeviceCard({ device, active, shot, nonce, onActivate, onToggleLive
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 12) drag.moved = true;
+    if (drag.moved) {
+      const start = point(drag.startX, drag.startY);
+      const end = point(event.clientX, event.clientY);
+      setTrace({ startX: start.x * 100, startY: start.y * 100, endX: end.x * 100, endY: end.y * 100 });
+    }
   };
   const up = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
+    setTrace(null);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     const start = point(drag.startX, drag.startY);
     const end = point(event.clientX, event.clientY);
-    if (!drag.moved) { onTap(start.x, start.y); return; }
+    if (!drag.moved) {
+      if (rippleTimerRef.current !== null) window.clearTimeout(rippleTimerRef.current);
+      const id = Date.now();
+      setRipple({ id, xPct: start.x * 100, yPct: start.y * 100 });
+      rippleTimerRef.current = window.setTimeout(() => { setRipple((current) => (current?.id === id ? null : current)); rippleTimerRef.current = null; }, 460);
+      onTap(start.x, start.y);
+      return;
+    }
     onSwipe(start.x, start.y, end.x, end.y, Math.max(100, Math.min(5000, Math.round(performance.now() - drag.startedAt))));
   };
   const live = device.live && device.online;
@@ -2004,15 +2231,20 @@ function MultiDeviceCard({ device, active, shot, nonce, onActivate, onToggleLive
     </div>
     <div className="multi-phone-stage">
       <div className="multi-phone" style={phoneStyle}>
-        <div className="multi-speaker" />
         <div className="multi-card-media" ref={mediaRef}>
           {live ? (device.platform === 'android'
             ? <AndroidVideo nonce={nonce} src={src} initialShot={initialShotRef.current} screenshot={screenshot} setStreamStatus={setStreamStatus} setError={setStreamError} />
             : <IosVideo nonce={nonce} src={src} setStreamStatus={setStreamStatus} setError={setStreamError} />)
             : shot ? <img src={`data:image/png;base64,${shot}`} alt={`${device.name} ${t('静态画面')}`} draggable={false} />
               : <div className="multi-no-video"><WifiOff /><span>{device.online ? t('实时画面已关闭') : t('设备离线')}</span>{device.online && <button onClick={onRefreshShot}>{t('刷新截图')}</button>}</div>}
+          {ripple && <div key={ripple.id} className="touch-ripple" style={{ left: `${ripple.xPct}%`, top: `${ripple.yPct}%` }} />}
+          {trace && <svg className="drag-trace" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            <line x1={trace.startX} y1={trace.startY} x2={trace.endX} y2={trace.endY} />
+            <circle className="drag-start" cx={trace.startX} cy={trace.startY} r="2.2" />
+            <circle className="drag-end" cx={trace.endX} cy={trace.endY} r="2.6" />
+          </svg>}
           {live && streamStatus !== 'playing' && <div className="multi-stream-state"><RefreshCw />{streamStatus === 'failed' ? streamError || t('视频连接失败') : t('正在连接实时画面…')}</div>}
-          <div className="multi-touch" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { dragRef.current = null; }} />
+          <div className="multi-touch" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { dragRef.current = null; setTrace(null); }} />
         </div>
       </div>
     </div>
@@ -2239,15 +2471,23 @@ function ConnectionErrorDialog({ diagnostic, onClose, onDoctor, onLogs, onHelp }
 
 function LogDialog({ lines, path, onClose, onRefresh }: { lines: string[]; path: string; onClose: () => void; onRefresh: () => void }) {
   const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [lines]);
+  const copyAll = async () => {
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    } catch { /* 剪贴板不可用时保持静默。 */ }
+  };
   return <div className="doctor-overlay" onMouseDown={onClose}>
     <div className="doctor-dialog log-dialog" onMouseDown={(event) => event.stopPropagation()}>
       <header><b>{t('运行日志')}</b><button onClick={onClose}>{t('关闭')}</button></header>
       <div className="doctor-actions log-toolbar">
         <span className="log-path" title={path}>{path || 'logs/echobench.log'}</span>
         <div className="log-actions">
-          <button onClick={() => { void navigator.clipboard.writeText(lines.join('\n')).catch(() => undefined); }}>{t('复制全部')}</button>
+          <button className={copied ? 'copied' : ''} onClick={() => void copyAll()}>{copied ? <><CheckCircle2 />{t('已全部复制')}</> : <><Copy />{t('复制全部')}</>}</button>
           <button onClick={onRefresh}><RefreshCw />{t('刷新')}</button>
         </div>
       </div>
@@ -2285,13 +2525,14 @@ function ClearDialog({ stage, count, onCancel, onNext, onConfirm }: { stage: 1 |
 function PanelTitle({ index, title, icon }: { index: string; title: string; icon: React.ReactNode }) { return <div className="panel-title"><span>{index}</span>{icon}<h2>{title}</h2></div>; }
 
 function ColumnResizer({ width, min, max, onChange, onReset, label }: { width: number; min: number; max: number; onChange: (width: number) => void; onReset: () => void; label: string }) {
+  const { t } = useI18n();
   const dragRef = useRef<{ startX: number; width: number } | null>(null);
   return <div
     className="column-resizer"
     role="separator"
     aria-orientation="vertical"
     aria-label={label}
-    title="拖动调整宽度，双击恢复默认"
+    title={t('拖动调整宽度，双击恢复默认')}
     onDoubleClick={onReset}
     onPointerDown={(event) => {
       if (event.button !== 0) return;
@@ -2318,16 +2559,16 @@ function KeyValue({ name, value, copy, onEdit }: { name: string; value: string; 
   const { t } = useI18n();
   return <div className="key-value"><span>{t(name)}</span><div className="key-value-body"><code title={value}>{value}</code>{onEdit && <button className="copy-button" title={t('编辑')} onClick={onEdit}><Pencil /></button>}{copy !== undefined && <CopyButton value={copy} />}</div></div>;
 }
-function CopyButton({ value, title = '复制' }: { value: string; title?: string }) {
+function CopyButton({ value, title = '复制', label }: { value: string; title?: string; label?: string }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
-  return <button className="copy-button" title={copied ? t('已复制') : t(title)} onClick={async () => {
+  return <button className={`copy-button ${copied ? 'copied' : ''} ${label ? 'with-label' : ''}`} title={copied ? t('已复制') : t(title)} onClick={async () => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1200);
     } catch { /* 剪贴板不可用时保持静默。 */ }
-  }}>{copied ? <CheckCircle2 /> : <Copy />}</button>;
+  }}>{copied ? <CheckCircle2 /> : <Copy />}{label && <span>{copied ? t('已复制') : label}</span>}</button>;
 }
 
 const locatorStrategies: LocatorStrategy[] = ['accessibility id', 'id', '-android uiautomator', '-ios predicate string', '-ios class chain', 'xpath'];

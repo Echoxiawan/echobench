@@ -16,6 +16,8 @@ files:
 asar: false
 
 extraResources:
+  - from: build/icon.png
+    to: icon.png
   - from: resources/scrcpy-server
     to: scrcpy-server
   - from: resources/jre
