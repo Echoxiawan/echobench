@@ -15,6 +15,8 @@ README 负责项目定位和快速开始；这里是完整使用与运维文档�
 - [YAML 脚本格式](yaml.md) — 动作、断言、回放策略和候选定位器结构
 - [导出脚本](export.md) — WebdriverIO JavaScript、Appium Python Client、Appium Java Client
 - [多端同步](multi-device.md) — 多设备实时画面、同步广播、在线状态和平台风险
+- [批量 YAML 回放](batch-replay.md) — 多机同测/分片均衡、文件名自然顺序、统一初始页复位、省资源无画面模式与报告目录
+- [第三方报告上报 API](third-party-report-api.md) — 批量回放单条 JSON 报告结构、Webhook 上报协议与多语言服务端对接示例
 - [附加会话与元素树](inspect-session.md) — 接管已有 Appium 会话、Session ID、元素树和按节点定位
 - [AI 用例导出](ai-export.md) — OpenAI 兼容配置、CSV 结构和断言生成规则
 

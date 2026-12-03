@@ -88,10 +88,25 @@ function classifyConnectionError(raw: string, _platform: Platform): { summary: s
       suggestions: ['安装 Android SDK，并将 ANDROID_HOME/ANDROID_SDK_ROOT 指向 SDK 目录后重启 EchoBench。'],
     };
   }
+  if (/developer mode.*disabled|enable developer mode/i.test(raw)) {
+    return {
+      summary: 'iOS 设备尚未开启“开发者模式”。',
+      suggestions: ['在手机上打开「设置 → 隐私与安全性 → 开发者模式」并开启，按提示重启手机后重新连接。'],
+    };
+  }
+  if (/untrusted.*developer|verify.*developer|code signature invalid|profile.*not.*trusted/i.test(raw)) {
+    return {
+      summary: 'iOS 设备尚未信任 WebDriverAgent 开发者证书。',
+      suggestions: ['在手机上打开「设置 → 通用 → VPN 与设备管理」，点击对应的开发者 App 并选择「信任」，然后重试。'],
+    };
+  }
   if (/requires a development team|xcodebuild failed with code 65/i.test(raw)) {
     return {
       summary: 'iOS WebDriverAgent 签名失败。',
-      suggestions: ['填写 XCODE TEAM ID，并在 Xcode 中为 WebDriverAgentRunner 配置开发团队和 provisioning profile。'],
+      suggestions: [
+        '在当前 Mac 打开 Xcode → Settings → Accounts 登录任意 Apple ID（免费个人账号也可），或导入团队 .p12 证书后重试。',
+        '如设备已通过其他电脑安装过有效 WDA，确认手机已解锁并信任此电脑。',
+      ],
     };
   }
   if (/remotexpc tunnel|tunnel registry port not found/i.test(raw)) {

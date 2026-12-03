@@ -26,7 +26,8 @@ class FakeAdapter implements ReplayAdapter {
     return element.attrs[name];
   }
   async click(id: string) { this.clicks.push(id); }
-  async tapAt() { this.clicks.push('tap-point'); }
+  async tapAt(x: number, y: number) { this.clicks.push(`tap-point:${x},${y}`); }
+  async inputAt(x: number, y: number, text: string) { this.clicks.push(`input-point:${x},${y}:${text}`); }
   async setValue() { /* 测试不校验输入。 */ }
   async doubleTap() { this.gestures.push('doubleTap'); if (this.failGesture) throw new Error('手势失败'); }
   async longPress() { this.gestures.push('longPress'); }
@@ -172,4 +173,27 @@ test('前台应用不匹配时在第一步失败', async () => {
   assert.equal(report.status, 'failed');
   assert.match(report.results[0].message ?? '', /目标应用未在前台/);
   assert.deepEqual(adapter.clicks, []);
+});
+
+test('相对坐标模式支持点击与坐标输入，且跳过定位器查找', async () => {
+  const adapter = new FakeAdapter();
+  const steps: Step[] = [
+    {
+      id: 's1',
+      action: 'tap',
+      description: '坐标点击',
+      target: { mode: 'coordinate', locator: locator('id', 'should-ignore'), coordinate: { xRatio: 0.5, yRatio: 0.25 } },
+    },
+    {
+      id: 's2',
+      action: 'input',
+      description: '坐标输入',
+      value: 'hello',
+      clearFirst: true,
+      target: { mode: 'coordinate', coordinate: { xRatio: 0.25, yRatio: 0.5 } },
+    },
+  ];
+  const report = await runReplay(adapter, script(steps), () => undefined);
+  assert.equal(report.status, 'passed');
+  assert.deepEqual(adapter.clicks, ['tap-point:540,480', 'input-point:270,960:hello']);
 });

@@ -74,3 +74,15 @@ export function applySimulatorStates(devices: Device[], states: Map<string, 'dev
     return status ? { ...device, status } : device;
   });
 }
+
+/** 判断指定 iOS UDID 是否为本机 Simulator，便于模拟器免真机签名直连。 */
+export async function isIosSimulator(udid: string): Promise<boolean> {
+  if (process.platform !== 'darwin' || !udid) return false;
+  try {
+    const { stdout } = await execFileAsync('xcrun', ['simctl', 'list', 'devices', '--json'], { timeout: 8_000 });
+    const states = parseSimctlStates(stdout);
+    return states.has(udid);
+  } catch {
+    return false;
+  }
+}

@@ -5,6 +5,7 @@ import { buildExportScript } from './export-model.js';
 
 const strategy = z.enum(['accessibility id', 'id', '-ios predicate string', '-ios class chain', '-android uiautomator', 'xpath']);
 const locator = z.object({ strategy, value: z.string().min(1) });
+const ratioPoint = z.object({ xRatio: z.number().min(0).max(1), yRatio: z.number().min(0).max(1) });
 const candidate = z.object({
   locator,
   matches: z.number().int().nonnegative(),
@@ -16,10 +17,11 @@ const candidate = z.object({
   verified: z.boolean().optional(),
 });
 const target = z.object({
+  mode: z.enum(['locator', 'coordinate']).optional(),
   locator: locator.optional(),
   label: z.string().optional(),
   bounds: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).optional(),
-  coordinate: z.object({ xRatio: z.number().min(0).max(1), yRatio: z.number().min(0).max(1) }).optional(),
+  coordinate: ratioPoint.optional(),
   candidates: z.array(candidate).max(50).optional(),
   verifiedAt: z.number().optional(),
   warning: z.string().max(500).optional(),
@@ -42,7 +44,16 @@ const step = z.discriminatedUnion('action', [
   z.object({ ...common, action: z.literal('longPress'), target, duration: z.number().int().min(100).max(10000) }),
   z.object({ ...common, action: z.literal('pinch'), direction: z.enum(['in', 'out']), scale: z.number().min(0.1).max(5), duration: z.number().int().min(100).max(5000), target: target.optional() }),
   z.object({ ...common, action: z.literal('input'), target, value: z.string(), clearFirst: z.boolean(), secret: z.boolean().optional() }),
-  z.object({ ...common, action: z.literal('swipe'), direction: z.enum(['up', 'down', 'left', 'right']), duration: z.number().int().min(100).max(5000), start: z.object({ x: z.number().int().nonnegative(), y: z.number().int().nonnegative() }).optional(), end: z.object({ x: z.number().int().nonnegative(), y: z.number().int().nonnegative() }).optional() }),
+  z.object({
+    ...common,
+    action: z.literal('swipe'),
+    direction: z.enum(['up', 'down', 'left', 'right']),
+    duration: z.number().int().min(100).max(5000),
+    start: z.object({ x: z.number().int().nonnegative(), y: z.number().int().nonnegative() }).optional(),
+    end: z.object({ x: z.number().int().nonnegative(), y: z.number().int().nonnegative() }).optional(),
+    startRatio: ratioPoint.optional(),
+    endRatio: ratioPoint.optional(),
+  }),
   z.object({ ...common, action: z.literal('back') }),
   z.object({
     ...common,
@@ -253,7 +264,21 @@ const tapPoint = async (target) => {
   const size = await driver.getWindowSize();
   const x = Math.round(size.width * target.coordinate.xRatio);
   const y = Math.round(size.height * target.coordinate.yRatio);
-  await driver.performActions([{ type: 'pointer', id: 'finger', parameters: { pointerType: 'touch' }, actions: [{ type: 'pointerMove', duration: 0, x, y }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }]);
+  await tapAt(x, y);
+};
+const inputAtCoordinate = async (step) => {
+  if (!step.target || !step.target.coordinate) throw new Error('输入步骤既没有控件定位器，也没有坐标');
+  await tapPoint(step.target);
+  await sleep(250);
+  try {
+    const active = await driver.getActiveElement();
+    const element = await driver.$(active);
+    if (step.clearFirst) await element.clearValue().catch(() => undefined);
+    await element.setValue(step.value);
+    return;
+  } catch {
+    await driver.keys([...step.value]);
+  }
 };
 
 let pageDirty = false;
@@ -274,7 +299,8 @@ try {
       let dispatched = false;
       try {
         let found = null;
-        if (step.target && step.target.locator) {
+        const useCoordinate = Boolean(step.target && (step.target.mode === 'coordinate' || !step.target.locator));
+        if (step.target && step.target.locator && !useCoordinate) {
           console.log('等待控件就绪：' + step.description);
           found = await waitTarget(step, p);
         } else if (p.settle && pageDirty) {
@@ -301,23 +327,30 @@ try {
           await pinch(step, found);
           pageDirty = true;
         } else if (step.action === 'input') {
-          if (!found) throw new Error('输入步骤必须包含控件定位器');
           dispatched = true;
-          if (step.clearFirst) await found.clearValue();
-          await found.setValue(step.value);
-          if (p.verify && !step.secret) {
-            const password = await found.getAttribute('password').catch(() => 'false');
-            if (password !== 'true') {
-              const actual = await found.getText().catch(() => null);
-              if (actual !== null && actual !== step.value) throw new Error('输入校验失败：期望「' + step.value + '」，实际「' + actual + '」');
+          if (found) {
+            if (step.clearFirst) await found.clearValue();
+            await found.setValue(step.value);
+            if (p.verify && !step.secret) {
+              const password = await found.getAttribute('password').catch(() => 'false');
+              if (password !== 'true') {
+                const actual = await found.getText().catch(() => null);
+                if (actual !== null && actual !== step.value) throw new Error('输入校验失败：期望「' + step.value + '」，实际「' + actual + '」');
+              }
             }
+          } else {
+            await inputAtCoordinate(step);
           }
           pageDirty = true;
         } else if (step.action === 'swipe') {
           const size = await driver.getWindowSize(); const horizontal = ['left', 'right'].includes(step.direction); const reverse = ['down', 'right'].includes(step.direction);
           const a = reverse ? .25 : .75, b = reverse ? .75 : .25;
-          const start = step.start ?? { x: Math.round(size.width * (horizontal ? a : .5)), y: Math.round(size.height * (horizontal ? .5 : a)) };
-          const end = step.end ?? { x: Math.round(size.width * (horizontal ? b : .5)), y: Math.round(size.height * (horizontal ? .5 : b)) };
+          const start = step.startRatio
+            ? { x: Math.round(size.width * step.startRatio.xRatio), y: Math.round(size.height * step.startRatio.yRatio) }
+            : (step.start ?? { x: Math.round(size.width * (horizontal ? a : .5)), y: Math.round(size.height * (horizontal ? .5 : a)) });
+          const end = step.endRatio
+            ? { x: Math.round(size.width * step.endRatio.xRatio), y: Math.round(size.height * step.endRatio.yRatio) }
+            : (step.end ?? { x: Math.round(size.width * (horizontal ? b : .5)), y: Math.round(size.height * (horizontal ? .5 : b)) });
           dispatched = true;
           await driver.performActions([{ type: 'pointer', id: 'finger', parameters: { pointerType: 'touch' }, actions: [{ type: 'pointerMove', duration: 0, x: start.x, y: start.y }, { type: 'pointerDown', button: 0 }, { type: 'pointerMove', duration: step.duration, x: end.x, y: end.y }, { type: 'pointerUp', button: 0 }] }]);
           pageDirty = true;

@@ -4,6 +4,8 @@ export interface AppInfo { version: string; releaseUrl: string; desktop: boolean
 
 export interface Device { id: string; name: string; platform: Platform; status: string; simulator?: boolean }
 export interface Point { x: number; y: number }
+export interface RatioPoint { xRatio: number; yRatio: number }
+export type TargetMode = 'locator' | 'coordinate';
 export type LocatorStrategy = 'accessibility id' | 'id' | '-ios predicate string' | '-ios class chain' | '-android uiautomator' | 'xpath';
 export interface Locator { strategy: LocatorStrategy; value: string }
 export interface LocatorCandidate {
@@ -17,10 +19,11 @@ export interface LocatorCandidate {
   verified?: boolean;
 }
 export interface Target {
+  mode?: TargetMode;
   locator?: Locator;
   label?: string;
   bounds?: { x: number; y: number; width: number; height: number };
-  coordinate?: { xRatio: number; yRatio: number };
+  coordinate?: RatioPoint;
   candidates?: LocatorCandidate[];
   verifiedAt?: number;
   warning?: string;
@@ -45,7 +48,7 @@ export type Step =
   | (StepBase & { action: 'longPress'; target: Target; duration: number })
   | (StepBase & { action: 'pinch'; direction: 'in' | 'out'; scale: number; duration: number; target?: Target })
   | (StepBase & { action: 'input'; target: Target; value: string; clearFirst: boolean; secret?: boolean })
-  | (StepBase & { action: 'swipe'; direction: 'up' | 'down' | 'left' | 'right'; duration: number; start?: Point; end?: Point })
+  | (StepBase & { action: 'swipe'; direction: 'up' | 'down' | 'left' | 'right'; duration: number; start?: Point; end?: Point; startRatio?: RatioPoint; endRatio?: RatioPoint })
   | (StepBase & { action: 'back' })
   | (StepBase & { action: 'wait'; target?: Target; condition?: WaitCondition; expect?: string; match?: TextMatch; timeout: number });
 export interface SessionConfig {
@@ -60,12 +63,15 @@ export interface SessionConfig {
   xcodeSigningId?: string;
   wdaBundleId?: string;
   allowProvisioning?: boolean;
+  usePreinstalledWDA?: boolean;
   multiDevice?: boolean;
+  skipSourceCache?: boolean;
+  systemPort?: number;
   mjpegServerPort?: number;
   wdaLocalPort?: number;
   derivedDataPath?: string;
 }
-export interface SessionState { sessionId: string; width: number; height: number; platform: Platform; attached?: boolean; video?: 'android' | 'ios' | 'none' }
+export interface SessionState { sessionId: string; width: number; height: number; platform: Platform; attached?: boolean; video?: 'android' | 'ios' | 'none'; foregroundApp?: string; foregroundActivity?: string }
 export interface Snapshot { screenshot: string; source: string; width: number; height: number }
 export interface RecordedTap { target: Target; x: number; y: number }
 export interface AttachSessionRequest { appiumUrl: string; sessionId: string; platform: Platform; deviceId?: string; mjpegPort?: number }
@@ -153,6 +159,179 @@ export interface AiConfig { baseUrl: string; model: string; apiKey: string }
 export interface AiExportResult { filename: string; csv: string }
 export interface AiTestResult { ok: boolean; message: string; model: string; latency: number }
 
+export type BatchDispatchMode = 'matrix' | 'shard';
+export type InitialPageStrategy = 'restart_app' | 'deep_link' | 'setup_script' | 'none';
+export interface BatchInitialPageConfig {
+  strategy: InitialPageStrategy;
+  packageName?: string;
+  activity?: string;
+  bundleId?: string;
+  deepLinkUrl?: string;
+  setupScript?: ProjectScript;
+  setupScriptName?: string;
+  clearData?: boolean;
+  waitMs: number;
+  readyLocator?: Locator;
+  readyTimeoutMs?: number;
+  forceRestartOnPreviousFailure: boolean;
+}
+export interface ReportWebhookHeader { key: string; value: string }
+export interface ReportWebhookConfig {
+  enabled: boolean;
+  url: string;
+  method: 'POST' | 'PUT';
+  headers: ReportWebhookHeader[];
+  extraMeta?: Record<string, string>;
+  timeoutMs: number;
+  retries: number;
+}
+export interface BatchCaseItem {
+  id: string;
+  fileName: string;
+  enabled: boolean;
+  script: ProjectScript;
+}
+export interface BatchStartRequest {
+  platform: Platform;
+  dispatchMode: BatchDispatchMode;
+  devices: MultiDeviceSelection[];
+  cases: BatchCaseItem[];
+  liveStream: boolean;
+  reportDir?: string;
+  initialPage: BatchInitialPageConfig;
+  webhook: ReportWebhookConfig;
+}
+export interface BatchStepReport {
+  index: number;
+  action: Step['action'];
+  description: string;
+  targetMode?: 'locator' | 'coordinate' | 'gesture';
+  target?: string;
+  status: ReplayStatus;
+  durationMs: number;
+  attempts: number;
+  retried: number;
+  waitedMs: number;
+  message: string | null;
+}
+export interface BatchCaseReport {
+  reportVersion: 1;
+  eventType: 'case.finished';
+  runId: string;
+  executionId: string;
+  dispatchMode: BatchDispatchMode;
+  platform: Platform;
+  caseId: string;
+  title: string;
+  fileName: string;
+  device: {
+    deviceId: string;
+    name: string;
+    platform: Platform;
+    simulator?: boolean;
+    resolution: string;
+  };
+  status: 'passed' | 'failed';
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  initialPage: {
+    strategy: InitialPageStrategy;
+    status: 'passed' | 'failed' | 'skipped';
+    durationMs: number;
+    message: string | null;
+  };
+  error: string | null;
+  steps: BatchStepReport[];
+  meta?: Record<string, string>;
+}
+export type DeliveryState = 'pending' | 'running' | 'success' | 'failed' | 'skipped';
+export interface BatchDeliveryStatus {
+  saveStatus: DeliveryState;
+  savePath?: string;
+  saveError?: string;
+  pushStatus: DeliveryState;
+  pushAttempts?: number;
+  pushHttpStatus?: number;
+  pushError?: string;
+  pushedAt?: string;
+}
+export interface BatchCaseExecutionRecord {
+  report: BatchCaseReport;
+  delivery: BatchDeliveryStatus;
+}
+export type BatchDevicePhase = 'idle' | 'connecting' | 'resetting' | 'running' | 'completed' | 'failed' | 'stopped';
+export interface BatchDeviceStatus {
+  deviceId: string;
+  name: string;
+  platform: Platform;
+  simulator?: boolean;
+  phase: BatchDevicePhase;
+  width: number;
+  height: number;
+  live: boolean;
+  currentCaseTitle?: string;
+  currentFileName?: string;
+  currentStepIndex?: number;
+  currentStepTotal?: number;
+  currentStepDescription?: string;
+  completedCount: number;
+  totalAssigned?: number;
+  passedCount: number;
+  failedCount: number;
+  error?: string;
+}
+export interface BatchStatus {
+  active: boolean;
+  stopping: boolean;
+  runId?: string;
+  platform?: Platform;
+  dispatchMode?: BatchDispatchMode;
+  liveStream: boolean;
+  startedAt?: number;
+  finishedAt?: number;
+  reportDir: string;
+  summaryPath?: string;
+  totalTasks: number;
+  completedTasks: number;
+  passedTasks: number;
+  failedTasks: number;
+  devices: BatchDeviceStatus[];
+  records: BatchCaseExecutionRecord[];
+}
+export interface BatchSummaryReport {
+  reportVersion: 1;
+  runId: string;
+  mode: 'batch';
+  dispatchMode: BatchDispatchMode;
+  platform: Platform;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number;
+  initialPage: {
+    strategy: InitialPageStrategy;
+    packageName?: string;
+    activity?: string;
+    bundleId?: string;
+    deepLinkUrl?: string;
+    clearData?: boolean;
+  };
+  summary: {
+    totalTasks: number;
+    completed: number;
+    passed: number;
+    failed: number;
+    passRate: number;
+  };
+  cases: BatchCaseReport[];
+}
+export interface WebhookTestResult {
+  ok: boolean;
+  status?: number;
+  latencyMs: number;
+  message: string;
+}
+
 export interface StudioApi {
   listDevices(): Promise<Device[]>;
   appInfo(): Promise<AppInfo>;
@@ -164,10 +343,12 @@ export interface StudioApi {
   closeSession(): Promise<void>;
   releaseSession(): Promise<void>;
   releaseSessionBeacon(): boolean;
+  stopVideo(): Promise<void>;
   screenshot(): Promise<string>;
   snapshot(): Promise<Snapshot>;
+  currentApp(deviceId?: string): Promise<{ appId: string | null; activity?: string | null }>;
   refreshSource(): Promise<void>;
-  tap(x: number, y: number, record?: boolean): Promise<RecordedTap>;
+  tap(x: number, y: number, record?: boolean, recordMode?: TargetMode): Promise<RecordedTap>;
   setRecording(recording: boolean): Promise<void>;
   inspect(x: number, y: number): Promise<RecordedTap>;
   input(target: Target, value: string, clearFirst: boolean): Promise<void>;
@@ -181,6 +362,7 @@ export interface StudioApi {
   typingSnapshot(): Promise<TypingSnapshot>;
   saveYaml(script: ProjectScript): Promise<string | null>;
   openYaml(): Promise<ProjectScript | null>;
+  openYamlBatch(): Promise<Array<{ fileName: string; script: ProjectScript }>>;
   exportJavaScript(script: ProjectScript): Promise<string | null>;
   exportPython(script: ProjectScript): Promise<string | null>;
   exportJava(script: ProjectScript): Promise<string | null>;
@@ -195,10 +377,22 @@ export interface StudioApi {
   multiSetDevice(deviceId: string, patch: { live?: boolean; sync?: boolean }): Promise<MultiDeviceStatus[]>;
   multiAction(action: MultiAction): Promise<MultiActionResult[]>;
   multiScreenshot(deviceId: string): Promise<string>;
+  batchStart(input: BatchStartRequest): Promise<BatchStatus>;
+  batchStatus(): Promise<BatchStatus>;
+  batchStop(): Promise<BatchStatus>;
+  batchScreenshot(deviceId: string): Promise<string>;
+  batchSetLive(deviceId: string, live: boolean): Promise<BatchStatus>;
+  batchRetryPush(executionId?: string): Promise<BatchStatus>;
+  batchTestWebhook(webhook: ReportWebhookConfig): Promise<WebhookTestResult>;
+  batchSummaryReport(): Promise<BatchSummaryReport | null>;
+  batchOpenReportDir(dir?: string): Promise<{ ok: boolean; path: string }>;
+  batchPickReportDir(defaultDir?: string): Promise<{ cancelled: boolean; path?: string }>;
   logs(limit?: number): Promise<LogReport>;
   replay(script: ProjectScript, startIndex?: number): Promise<ReplayReport>;
   onReplayProgress(callback: (data: ReplayProgress) => void): () => void;
   onReplayActivity(callback: (data: ReplayActivity) => void): () => void;
+  onBatchUpdate(callback: (data: BatchStatus) => void): () => void;
+  onBatchCaseFinished(callback: (data: BatchCaseExecutionRecord) => void): () => void;
   onServerLog(callback: (line: string) => void): () => void;
   onDevices(callback: (devices: Device[]) => void): () => void;
 }

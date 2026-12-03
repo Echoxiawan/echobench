@@ -25,6 +25,11 @@ XCUITest normally waits up to 2 seconds for the page to become idle before every
 
 As a result, iOS taps no longer wait a fixed 3–4 seconds, and non-recording interaction remains interactive-first. During recording, the first tap after navigation waits for a UI-tree refresh, and every tap is validated with Appium, so it is slightly slower than pure operation; this is the cost of reliable replay locators. WDA architecture still makes iOS slower than Android ADB.
 
+## Headless / no-video mode (single-device and batch replay)
+
+- **Single-device workbench**: toggle **Live View** on/off anytime from the top bar to stop video streaming (and release Android `scrcpy-server`) during long replays.
+- **Batch YAML replay**: disables live video by default for zero video decoding overhead across concurrent devices; capture a one-off snapshot or toggle a live stream per device card whenever inspection is needed.
+
 ## Multi-device sync
 
 - Android uses a per-device scrcpy stream, defaulting to 960 long edge / 15 FPS / 2 Mbps;

@@ -13,6 +13,7 @@ test('语言代码识别与插值', () => {
 test('界面静态文案都有英文翻译', async () => {
   const files = [
     new URL('../src/App.tsx', import.meta.url),
+    new URL('../src/BatchWorkspace.tsx', import.meta.url),
     new URL('../src/connection-diagnostic.ts', import.meta.url),
     new URL('../desktop/main.ts', import.meta.url),
   ];

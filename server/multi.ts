@@ -8,7 +8,7 @@ import { AppiumClient } from '../electron/appium-client.js';
 import { resolveAdbExecutable } from './adb.js';
 import { buildAdbInputArgs, detectAndroidDisplayId, detectAndroidDisplayInfo } from './android-display.js';
 import { detectIosPlatformVersion } from './devices.js';
-import type { SigningSelection } from './ios-signing.js';
+import { createIosSessionWithAutoWda, type SigningSelection } from './ios-signing.js';
 import { logger } from './logger.js';
 import type { VideoStreamManager } from './video-stream.js';
 import type {
@@ -206,8 +206,6 @@ export class MultiDeviceManager {
 
   private async connectIos(device: MultiDevice, bundleId: string | undefined, usedPorts: Set<number>, index: number): Promise<void> {
     const deviceId = device.info.deviceId;
-    const signing = await this.deps.detectSigning(deviceId, bundleId);
-    if (!signing) throw new Error('没有找到可用的 iOS 签名团队');
     const platformVersion = await detectIosPlatformVersion(deviceId);
     const wdaLocalPort = await freePort(18100 + index * 10, usedPorts);
     const mjpegServerPort = await freePort(19100 + index * 10, usedPorts);
@@ -218,10 +216,6 @@ export class MultiDeviceManager {
       deviceId,
       platformVersion,
       bundleId,
-      xcodeOrgId: signing.teamId,
-      xcodeSigningId: signing.signingId,
-      wdaBundleId: signing.wdaBundleId,
-      allowProvisioning: true,
       multiDevice: true,
       wdaLocalPort,
       mjpegServerPort,
@@ -229,7 +223,10 @@ export class MultiDeviceManager {
     };
     const client = new AppiumClient();
     try {
-      const session = await client.createSession(config);
+      const session = await createIosSessionWithAutoWda(config, (resolved) => client.createSession(resolved), {
+        detectSigning: this.deps.detectSigning,
+        log: (level, msg, detail) => logger[level]('multi', msg, detail),
+      });
       device.client = client;
       device.mjpegPort = mjpegServerPort;
       device.width = session.width;

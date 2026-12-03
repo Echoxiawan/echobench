@@ -269,3 +269,56 @@ steps:
     description: 未知
 `));
 });
+
+test('相对坐标模式与比例滑动可往返并导出确定性 YAML', () => {
+  const yaml = `version: 1
+name: 坐标脚本
+platform: android
+capabilities:
+  appPackage: com.demo
+steps:
+  - id: s1
+    action: tap
+    description: 坐标点击
+    target:
+      mode: coordinate
+      label: 画布按钮
+      locator:
+        strategy: id
+        value: ignored
+      coordinate:
+        xRatio: 0.5
+        yRatio: 0.8
+  - id: s2
+    action: input
+    description: 坐标输入
+    value: abc
+    clearFirst: true
+    target:
+      mode: coordinate
+      coordinate:
+        xRatio: 0.4
+        yRatio: 0.6
+  - id: s3
+    action: swipe
+    description: 相对滑动
+    direction: up
+    duration: 400
+    startRatio:
+      xRatio: 0.5
+      yRatio: 0.8
+    endRatio:
+      xRatio: 0.5
+      yRatio: 0.2
+`;
+  const parsed = parseScript(yaml);
+  const exported = parseScript(stringifyExportScript(parsed));
+  assert.deepEqual(exported.steps[0].target, { label: '画布按钮', mode: 'coordinate', coordinate: { xRatio: 0.5, yRatio: 0.8 } });
+  assert.deepEqual(exported.steps[1].target, { mode: 'coordinate', coordinate: { xRatio: 0.4, yRatio: 0.6 } });
+  const swipeStep = exported.steps[2];
+  assert.equal(swipeStep.action, 'swipe');
+  if (swipeStep.action === 'swipe') {
+    assert.deepEqual(swipeStep.startRatio, { xRatio: 0.5, yRatio: 0.8 });
+    assert.deepEqual(swipeStep.endRatio, { xRatio: 0.5, yRatio: 0.2 });
+  }
+});

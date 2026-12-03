@@ -298,12 +298,13 @@ xcrun xctrace list devices
 ### 3. 准备 iOS 真机
 
 1. USB 连接 iPhone，解锁并选择“信任此电脑”。
-2. 在 iPhone 设置中开启 Developer Mode；系统要求重启时按提示完成。
-3. 在 Xcode 的 **Settings → Accounts** 登录 Apple Developer 账号。
-4. 为 Appium XCUITest Driver 使用的 WebDriverAgent 配置开发团队、有效签名和唯一 Bundle ID。
-5. 首次使用前在 Xcode 中将 WebDriverAgentRunner 运行到目标设备，确认设备接受开发者证书。
+2. 在 iPhone 设置中开启 Developer Mode（iOS 16+）；系统要求重启时按提示完成。
+3. **WDA 自适应处理（换电脑通用）**：
+   - 若真机**已安装有效签名的 WebDriverAgent**，EchoBench 会自动识别并免签直接拉起；
+   - 若真机**未安装 WDA 或签名已过期**，只需在本机 Xcode 的 **Settings → Accounts** 登录任意可用 Apple Developer 账号（免费个人账号或付费团队账号均可），EchoBench 会自动扫描本机证书与描述文件并完成重签安装，无需手动修改 WDA 工程配置。
+4. 首次安装新的开发者证书签名包后，在 iPhone 的 **设置 → 通用 → VPN 与设备管理** 中信任该开发者证书一次即可。
 
-若创建会话时报 `xcodebuild`、签名或 provisioning profile 错误，应先在 Xcode 中解决签名，工作台无法绕过 Apple 的签名限制。
+若创建会话时报 `xcodebuild`、签名或 provisioning profile 错误，请先在 Xcode 登录开发者账号或确认 `xcode-select` 指向完整 `Xcode.app`，工作台无法绕过 Apple 的签名限制。
 
 ### 4. 检查驱动并启动
 

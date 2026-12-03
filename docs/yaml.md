@@ -68,7 +68,7 @@ steps:
 | `longPress` | `target`、`duration` | 长按目标控件，`duration` 为毫秒 |
 | `pinch` | `direction`、`scale`、`duration`，可选 `target` | 双指放大（`out`）或缩小（`in`）；有目标时以目标为中心 |
 | `input` | `target`、`value`、`clearFirst`，可选 `secret` | 等待输入框就绪、可选清空、输入文字；`secret: true` 只跳过输入文本校验，不隐藏输入值 |
-| `swipe` | `direction`、`duration`，可选 `start`、`end` | 按实际轨迹滑动；没有坐标时按方向使用默认轨迹 |
+| `swipe` | `direction`、`duration`，可选 `startRatio`、`endRatio`、`start`、`end` | 优先按相对比例轨迹（`0~1`）跨分辨率滑动，兼容像素坐标；均未配置时按方向使用默认轨迹 |
 | `back` | 无 | 返回上一页 |
 | `wait` | `timeout`，控件条件需要 `target` | 等待条件满足：存在、可见/隐藏、可用/禁用、选中/未选中、文本匹配、内容为空或页面稳定，超时停止回放 |
 
@@ -80,11 +80,15 @@ steps:
 - `retries` 只用于输入/校验等可安全重试的动作失败；点击、滑动、返回和手势一旦发出不会被自动重试，避免重复操作。
 - 输入步骤可通过 `policy.verify: true` 在输入后校验控件文本。
 
-### 坐标兜底
+### 坐标模式与坐标兜底
 
-`coordinateFallback` 默认关闭：步骤包含定位器时，找不到控件就判失败，不会因为记录了坐标而误点其他页面。只有确实需要坐标兜底时才开启。
+- **显式相对比例坐标模式（`target.mode: coordinate`）**：支持对 `tap`、`doubleTap`、`longPress`、`pinch`、`input` 显式指定 `mode: coordinate`，跳过控件树查找，直接按 `coordinate.xRatio` / `coordinate.yRatio`（`0~1` 相对屏幕比例）执行，适合跨分辨率复用或无法获取控件树的自绘/游戏/Canvas 界面。
+- **坐标兜底（`coordinateFallback`）**：默认关闭。步骤处于控件定位模式且包含定位器时，找不到控件就判失败，不会因为记录了坐标而误点其他页面；只有确实需要坐标兜底时才开启。
+- 没有定位器、只有坐标的步骤不受 `coordinateFallback` 开关影响，会直接按记录的相对比例坐标点击。
 
-没有定位器、只有坐标的步骤不受这个开关影响，会直接按记录坐标点击。
+### 自动写入应用包名
+
+录制或保存 YAML 时，EchoBench 会按当前平台自动写入目标应用标识：Android 写入 `capabilities.appPackage`（及 `appActivity`），iOS 写入 `capabilities.bundleId`，方便单机回放与批量回放的「重启应用到初始页」直接复用。
 
 ### 候选降级
 

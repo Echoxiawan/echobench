@@ -2,8 +2,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { readFile, stat } from 'node:fs/promises';
-import { delimiter, extname, join, normalize } from 'node:path';
+import { mkdir, readFile, stat } from 'node:fs/promises';
+import { delimiter, extname, join, normalize, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { AppiumClient } from '../electron/appium-client.js';
 import { configureAdbEnvironment, configureAdbServerPort, resolveAdbExecutable } from './adb.js';
@@ -18,13 +18,14 @@ import { runReplay, type ReplayAdapter } from '../electron/replay.js';
 import { generateJavaScript, parseScript, stringifyExportScript, validateScript } from '../electron/script.js';
 import { runDoctor } from './doctor.js';
 import { applySimulatorStates, detectIosPlatformVersion, parseAdbDevices, parseSimctlStates, parseXctraceDevices } from './devices.js';
-import { detectIosSigning } from './ios-signing.js';
+import { createIosSessionWithAutoWda, detectIosSigning, resolveXcodeDeveloperDir } from './ios-signing.js';
 import { formatLogEntry, logger } from './logger.js';
+import { BatchReplayManager, defaultBatchReportDir, resolveReportDir } from './batch-replay.js';
 import { MultiDeviceManager } from './multi.js';
 import { autoInstallDrivers, runInstall } from './setup.js';
 import { getSystemInfo } from './system.js';
 import { VideoStreamManager } from './video-stream.js';
-import type { AttachSessionRequest, Device, KeyName, Locator, LocatorCandidate, MultiAction, MultiDeviceSelection, Point, ProjectScript, ReplayReport, SessionConfig, Target } from '../src/types.js';
+import type { AttachSessionRequest, BatchStartRequest, Device, KeyName, Locator, LocatorCandidate, MultiAction, MultiDeviceSelection, Point, ProjectScript, ReplayReport, ReportWebhookConfig, SessionConfig, Target, TargetMode } from '../src/types.js';
 import { connectionEnvironmentError } from '../src/connection-diagnostic.js';
 
 const run = promisify(execFile);
@@ -44,6 +45,7 @@ const video = new VideoStreamManager({
   },
 });
 const multi = new MultiDeviceManager({ ensureAppium: startAppium, detectSigning: detectIosSigning, video });
+const batch = new BatchReplayManager({ ensureAppium: startAppium, detectSigning: detectIosSigning, video, emit });
 
 function usesAdbAndroid(): boolean { return activeConfig?.platform === 'android' && !attachedSession; }
 const eventClients = new Set<ServerResponse>();
@@ -118,6 +120,12 @@ const server = createServer(async (request, response) => {
       const clientId = url.searchParams.get('clientId') ?? undefined;
       return await multi.streamVideo(deviceId, response, clientId);
     }
+    if (url.pathname === '/api/batch/video' && request.method === 'GET') {
+      const deviceId = url.searchParams.get('deviceId') ?? '';
+      if (!deviceId) return sendJson(response, 400, { error: '缺少 deviceId' });
+      const clientId = url.searchParams.get('clientId') ?? undefined;
+      return await batch.streamVideo(deviceId, response, clientId);
+    }
     if (url.pathname.startsWith('/api/')) return await handleApi(request, response, url.pathname);
     await serveStatic(url.pathname, response);
   } catch (cause) {
@@ -156,6 +164,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     const mjpegPort = Number.isFinite(input.mjpegPort) ? Math.trunc(input.mjpegPort!) : undefined;
     if (mjpegPort !== undefined && (mjpegPort < 1 || mjpegPort > 65535)) throw new Error('MJPEG 端口必须在 1–65535 之间');
     const state = await mutateSession(async () => {
+      if (batch.isActive()) throw new Error('批量回放正在运行中，请先停止批量回放后再附加会话');
       await multi.stop();
       await releaseSessionResources();
       const video = input.platform === 'android'
@@ -191,38 +200,19 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
       appPath: Boolean(config.app),
     });
     const session = await mutateSession(async () => {
+      if (batch.isActive()) throw new Error('批量回放正在运行中，请先停止批量回放后再连接单设备');
       await multi.stop();
       await releaseSessionResources();
       if (config.platform === 'android') await prepareAndroidDevice(config.deviceId);
       if (config.platform === 'ios' && !config.platformVersion) {
         config.platformVersion = await detectIosPlatformVersion(config.deviceId);
       }
-      if (config.platform === 'ios' && !config.xcodeOrgId) {
-        logger.info('ios', '未指定 Xcode Team ID，尝试自动选择签名团队');
-        try {
-          const selection = await detectIosSigning(config.deviceId, config.bundleId);
-          if (selection) {
-            config.xcodeOrgId = selection.teamId;
-            config.xcodeSigningId = selection.signingId;
-            if (!config.wdaBundleId) config.wdaBundleId = selection.wdaBundleId;
-            config.allowProvisioning = true;
-            logger.info('ios', '自动选择 WDA 签名团队', {
-              teamId: selection.teamId,
-              identity: selection.candidate.identity,
-              score: selection.candidate.score,
-              reason: selection.candidate.reason,
-              profile: selection.candidate.profile?.name,
-              wdaBundleId: config.wdaBundleId,
-            });
-          } else {
-            logger.warn('ios', '没有找到可用的 iOS 签名团队，请手动填写 XCODE TEAM ID');
-          }
-        } catch (cause) {
-          logger.warn('ios', '自动检测 iOS 签名失败', cause);
-        }
-      }
       try {
-        const created = await client.createSession(config);
+        const created = config.platform === 'ios'
+          ? await createIosSessionWithAutoWda(config, (resolved) => client.createSession(resolved), {
+            log: (level, msg, detail) => logger[level]('ios', msg, detail),
+          })
+          : await client.createSession(config);
         attachedSession = false;
         attachedVideo = config.platform;
         attachedMjpegPort = undefined;
@@ -231,8 +221,9 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
         if (config.platform === 'android') {
           await syncActiveAndroidDisplay();
         }
-        logger.info('session', '会话已创建', { sessionId: created.sessionId, width: created.width, height: created.height });
-        return { ...created, attached: false, video: config.platform };
+        const fg = await detectSessionForegroundApp().catch(() => ({ appId: null, activity: null }));
+        logger.info('session', '会话已创建', { sessionId: created.sessionId, width: created.width, height: created.height, foregroundApp: fg.appId ?? undefined });
+        return { ...created, attached: false, video: config.platform, ...(fg.appId ? { foregroundApp: fg.appId } : {}), ...(fg.activity ? { foregroundActivity: fg.activity } : {}) };
       } catch (cause) {
         logger.error('session', '创建 Appium 会话失败', cause);
         if (config.platform === 'android') await restoreAndroidDevice(config.deviceId);
@@ -257,6 +248,12 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     await mutateSession(releaseSessionResources);
     return sendJson(response, 200, { ok: true });
   }
+  if (method === 'POST' && path === '/api/session/video/stop') {
+    if (activeConfig?.platform === 'android') {
+      await video.stopAndroid(activeConfig.deviceId).catch(() => undefined);
+    }
+    return sendJson(response, 200, { ok: true });
+  }
   if (method === 'POST' && path === '/api/record/state') {
     const value = await readBody<{ recording?: boolean }>(request);
     recordingActive = value.recording === true;
@@ -267,6 +264,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     if (!Array.isArray(value.devices)) throw new Error('缺少多端设备列表');
     logger.info('multi', '启动多端同步', { devices: value.devices.map((item) => item.deviceId), bundleId: value.bundleId });
     const status = await mutateSession(async () => {
+      if (batch.isActive()) throw new Error('批量回放正在运行中，请先停止批量回放后再启动多端同步');
       recordingActive = false;
       await releaseSessionResources();
       try {
@@ -296,6 +294,56 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     const deviceId = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams.get('deviceId') ?? '';
     if (!deviceId) throw new Error('缺少设备 ID');
     return sendJson(response, 200, { screenshot: await multi.screenshot(deviceId) });
+  }
+  if (method === 'POST' && path === '/api/batch/start') {
+    const value = await readBody<BatchStartRequest>(request);
+    const status = await mutateSession(async () => {
+      recordingActive = false;
+      await multi.stop();
+      await releaseSessionResources();
+      return await batch.start(value);
+    });
+    return sendJson(response, 200, status);
+  }
+  if (method === 'GET' && path === '/api/batch/status') return sendJson(response, 200, batch.status());
+  if (method === 'POST' && path === '/api/batch/stop') return sendJson(response, 200, await batch.stop());
+  if (method === 'GET' && path === '/api/batch/screenshot') {
+    const deviceId = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams.get('deviceId') ?? '';
+    if (!deviceId) throw new Error('缺少设备 ID');
+    return sendJson(response, 200, { screenshot: await batch.screenshot(deviceId) });
+  }
+  if (method === 'POST' && path === '/api/batch/live') {
+    const value = await readBody<{ deviceId?: string; live?: boolean }>(request);
+    if (!value.deviceId) throw new Error('缺少设备 ID');
+    return sendJson(response, 200, await batch.setDeviceLive(value.deviceId, value.live === true));
+  }
+  if (method === 'POST' && path === '/api/batch/retry-push') {
+    const value = await readBody<{ executionId?: string }>(request);
+    return sendJson(response, 200, await batch.retryPush(value.executionId));
+  }
+  if (method === 'POST' && path === '/api/batch/test-webhook') {
+    const value = await readBody<{ webhook?: ReportWebhookConfig }>(request);
+    if (!value.webhook) throw new Error('缺少上报接口配置');
+    return sendJson(response, 200, await batch.testWebhook(value.webhook));
+  }
+  if (method === 'GET' && path === '/api/batch/summary') {
+    return sendJson(response, 200, batch.summaryReport());
+  }
+  if (method === 'POST' && path === '/api/batch/open-report-dir') {
+    const value = await readBody<{ dir?: string }>(request);
+    const targetDir = resolveReportDir(value.dir, batch.status().reportDir || defaultBatchReportDir());
+    await mkdir(targetDir, { recursive: true });
+    await openDirectoryInOs(targetDir);
+    return sendJson(response, 200, { ok: true, path: targetDir });
+  }
+  if (method === 'POST' && path === '/api/batch/pick-report-dir') {
+    const value = await readBody<{ defaultDir?: string }>(request);
+    const picked = await pickDirectoryInOs(value.defaultDir?.trim());
+    return sendJson(response, 200, picked ? { cancelled: false, path: picked } : { cancelled: true });
+  }
+  if (method === 'GET' && path === '/api/session/current-app') {
+    const deviceId = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams.get('deviceId')?.trim() || undefined;
+    return sendJson(response, 200, await detectSessionForegroundApp(deviceId));
   }
   if (method === 'GET' && path === '/api/session/screenshot') {
     if (usesAdbAndroid()) {
@@ -337,27 +385,33 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     return sendJson(response, 200, { ok: true });
   }
   if (method === 'POST' && path === '/api/session/tap') {
-    const value = await readBody<{ x: number; y: number; record?: boolean }>(request);
+    const value = await readBody<{ x: number; y: number; record?: boolean; recordMode?: TargetMode }>(request);
     const recording = value.record === true;
+    const coordinateOnly = recording && value.recordMode === 'coordinate';
     recordingActive = recording;
     const displayId = await syncActiveAndroidDisplay();
-    if (recording && activeConfig?.platform === 'ios') await client.ensureSourceAfterAction();
-    // 自有 Android 用最新树；自有 iOS 非录制时读缓存；附加会话统一按需读取最新树。
-    let recorded = attachedSession
-      ? await client.inspectFresh(value.x, value.y).catch(() => client.inspectCached(value.x, value.y))
-      : activeConfig?.platform === 'ios'
-        ? client.inspectCached(value.x, value.y)
-        : await client.inspectFresh(value.x, value.y).catch(() => client.inspectCached(value.x, value.y));
-    if (recording) {
-      let target = await verifyRecordedTarget(recorded.target);
-      // 自动跳转/异步加载可能改变页面但还没经历一次操作；校验失败时强制换一棵新树再试一次。
-      if (!target.candidates?.some((candidate) => candidate.verified) && (activeConfig?.platform === 'ios' || attachedSession)) {
-        await client.refreshSource();
-        const retry = client.inspectCached(value.x, value.y);
-        target = await verifyRecordedTarget(retry.target);
-        recorded = { ...retry };
+    let recorded;
+    if (coordinateOnly) {
+      recorded = client.inspectCoordinateOnly(value.x, value.y);
+    } else {
+      if (recording && activeConfig?.platform === 'ios') await client.ensureSourceAfterAction();
+      // 自有 Android 用最新树；自有 iOS 非录制时读缓存；附加会话统一按需读取最新树。
+      recorded = attachedSession
+        ? await client.inspectFresh(value.x, value.y).catch(() => client.inspectCached(value.x, value.y))
+        : activeConfig?.platform === 'ios'
+          ? client.inspectCached(value.x, value.y)
+          : await client.inspectFresh(value.x, value.y).catch(() => client.inspectCached(value.x, value.y));
+      if (recording) {
+        let target = await verifyRecordedTarget(recorded.target);
+        // 自动跳转/异步加载可能改变页面但还没经历一次操作；校验失败时强制换一棵新树再试一次。
+        if (!target.candidates?.some((candidate) => candidate.verified) && (activeConfig?.platform === 'ios' || attachedSession)) {
+          await client.refreshSource();
+          const retry = client.inspectCached(value.x, value.y);
+          target = await verifyRecordedTarget(retry.target);
+          recorded = { ...retry };
+        }
+        recorded = { ...recorded, target };
       }
-      recorded = { ...recorded, target };
     }
     if (usesAdbAndroid()) {
       await runAndroidInput(activeConfig!.deviceId, displayId, ['tap', String(value.x), String(value.y)]);
@@ -569,7 +623,11 @@ async function startAppium(): Promise<void> {
   appiumStartup = new Promise((resolve, reject) => {
     const appiumEntry = join(projectRoot, 'node_modules', 'appium', 'index.js');
     logger.info('appium', '启动 Appium 服务', { port: 4723, entry: appiumEntry });
-    appiumProcess = spawn(process.execPath, [appiumEntry, '--port', '4723', '--base-path', '/'], { cwd: projectRoot, env: { ...process.env, APPIUM_XCUITEST_PREFER_DEVICECTL: '1' } });
+    // 自动确保完整 Xcode DEVELOPER_DIR（避免新电脑 xcode-select 指向 CommandLineTools 导致 WDA 编译失败）；
+    // 同时不强制设置 APPIUM_XCUITEST_PREFER_DEVICECTL，保证 iOS 15/16 与 USB 真机都能通过 usbmuxd 正常发现。
+    const developerDir = resolveXcodeDeveloperDir();
+    const appiumEnv: NodeJS.ProcessEnv = { ...process.env, ...(developerDir ? { DEVELOPER_DIR: developerDir } : {}) };
+    appiumProcess = spawn(process.execPath, [appiumEntry, '--port', '4723', '--base-path', '/'], { cwd: projectRoot, env: appiumEnv });
     let finished = false;
     const timer = setTimeout(() => settle(new Error('Appium 服务启动超时')), 30_000);
     const settle = (error?: Error) => {
@@ -629,16 +687,16 @@ async function pollDevices(): Promise<void> {
 async function listDevices(): Promise<Device[]> {
   const devices: Device[] = [];
   try {
-    const { stdout } = await run(resolveAdbExecutable(), ['devices', '-l']);
+    const { stdout } = await run(resolveAdbExecutable(), ['devices', '-l'], { timeout: 8000 });
     devices.push(...parseAdbDevices(stdout));
   } catch (cause) {
     logger.warn('devices', 'ADB 设备发现失败', cause);
   }
   if (process.platform === 'darwin') {
     try {
-      const { stdout } = await run('xcrun', ['xctrace', 'list', 'devices']);
+      const { stdout } = await run('xcrun', ['xctrace', 'list', 'devices'], { timeout: 8000 });
       const parsed = parseXctraceDevices(stdout);
-      const simulatorStates = await run('xcrun', ['simctl', 'list', 'devices', '--json'])
+      const simulatorStates = await run('xcrun', ['simctl', 'list', 'devices', '--json'], { timeout: 8000 })
         .then((result) => parseSimctlStates(result.stdout))
         .catch(() => new Map<string, 'device' | 'offline'>());
       devices.push(...applySimulatorStates(parsed, simulatorStates));
@@ -660,14 +718,21 @@ async function replay(script: ProjectScript, startIndex = 0): Promise<ReplayRepo
     elementAttribute: (elementId, name) => client.elementAttribute(elementId, name),
     click: (elementId) => client.clickElement(elementId),
     tapAt: (x, y) => client.tapPoint(x, y),
+    inputAt: (x, y, text, clearFirst) => client.inputAt(x, y, text, clearFirst),
     setValue: (elementId, text, clearFirst) => client.setElementValue(elementId, text, clearFirst),
     doubleTap: (target) => client.doubleTap(target),
     longPress: (target, duration) => client.longPress(target, duration),
     pinch: (target, direction, scale, duration) => client.pinch(target, direction, scale, duration),
     swipe: async (step) => {
       const displayId = await syncActiveAndroidDisplay();
-      if (usesAdbAndroid()) await androidSwipe(activeConfig!.deviceId, step.direction, step.duration, step.start, step.end, displayId);
-      else await client.swipe(step.direction, step.duration, step.start, step.end);
+      const start = step.startRatio
+        ? { x: Math.round(step.startRatio.xRatio * session.width), y: Math.round(step.startRatio.yRatio * session.height) }
+        : step.start;
+      const end = step.endRatio
+        ? { x: Math.round(step.endRatio.xRatio * session.width), y: Math.round(step.endRatio.yRatio * session.height) }
+        : step.end;
+      if (usesAdbAndroid()) await androidSwipe(activeConfig!.deviceId, step.direction, step.duration, start, end, displayId);
+      else await client.swipe(step.direction, step.duration, start, end);
     },
     back: async () => {
       const displayId = await syncActiveAndroidDisplay();
@@ -901,6 +966,7 @@ function openEventStream(response: ServerResponse): void {
       if (eventClients.size === 0) void mutateSession(async () => {
         await releaseSessionResources();
         await multi.stop();
+        await batch.stop();
         await stopManagedAppium();
       });
     }, 5000);
@@ -948,6 +1014,7 @@ async function shutdown(): Promise<void> {
   devicePollTimer = null;
   try { await mutateSession(releaseSessionResources); } catch { /* 退出时忽略已失效会话。 */ }
   try { await multi.stop(); } catch { /* 退出时忽略已失效会话。 */ }
+  try { await batch.stop(); } catch { /* 退出时忽略已失效会话。 */ }
   if (appiumProcess) await terminateChild(appiumProcess);
   if (adbServer.isolated) await run(resolveAdbExecutable(), ['kill-server']).catch(() => undefined);
   await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -989,5 +1056,95 @@ async function terminateChild(child: ChildProcessWithoutNullStreams): Promise<vo
     if (!child.kill('SIGTERM')) { clearTimeout(forceTimer); resolve(); }
   });
 }
+const IGNORED_SYSTEM_APPS = [
+  /^com\.apple\.springboard$/i,
+  /^com\.android\.systemui$/i,
+  /launcher/i,
+  /^com\.miui\.home$/i,
+  /^com\.huawei\.android\.launcher$/i,
+  /^com\.oppo\.launcher$/i,
+  /^com\.vivo\.launcher$/i,
+];
+
+function isSystemLauncherApp(appId: string | null | undefined): boolean {
+  if (!appId) return true;
+  return IGNORED_SYSTEM_APPS.some((pattern) => pattern.test(appId.trim()));
+}
+
+async function detectAndroidForegroundByAdb(deviceId: string): Promise<{ appId: string | null; activity: string | null }> {
+  try {
+    const { stdout } = await run(resolveAdbExecutable(), ['-s', deviceId, 'shell', 'dumpsys', 'window'], { timeout: 5000 });
+    const match = stdout.match(/mCurrentFocus=Window\{[^}]*?\s([A-Za-z0-9_.]+)\/([A-Za-z0-9_.$]+)/)
+      ?? stdout.match(/mFocusedApp=ActivityRecord\{[^}]*?\s([A-Za-z0-9_.]+)\/([A-Za-z0-9_.$]+)/);
+    if (match) {
+      const pkg = match[1];
+      const act = match[2];
+      if (!isSystemLauncherApp(pkg)) return { appId: pkg, activity: act };
+      return { appId: null, activity: null };
+    }
+  } catch { /* 降级走通用检测。 */ }
+  const pkg = await currentAndroidApp(deviceId);
+  return !isSystemLauncherApp(pkg) ? { appId: pkg, activity: null } : { appId: null, activity: null };
+}
+
+async function detectSessionForegroundApp(fallbackAndroidDeviceId?: string): Promise<{ appId: string | null; activity: string | null }> {
+  const session = client.getSession();
+  if (!session) {
+    // 即使当前未建立 Appium 会话，只要传入在线 Android deviceId 也可通过 adb 探测前台应用包名。
+    if (fallbackAndroidDeviceId) return detectAndroidForegroundByAdb(fallbackAndroidDeviceId);
+    return { appId: null, activity: null };
+  }
+  if (session.platform === 'android' && usesAdbAndroid() && activeConfig?.deviceId) {
+    return detectAndroidForegroundByAdb(activeConfig.deviceId);
+  }
+  const appId = await client.currentApp().catch(() => null);
+  return !isSystemLauncherApp(appId) ? { appId, activity: null } : { appId: null, activity: null };
+}
+
+async function pickDirectoryInOs(defaultDir?: string): Promise<string | null> {
+  if (process.platform === 'darwin') {
+    const startDir = defaultDir ? resolveReportDir(defaultDir) : '';
+    const script = startDir && existsSync(startDir)
+      ? `POSIX path of (choose folder with prompt "选择批量回放报告保存目录" default location POSIX file "${startDir.replaceAll('"', '\\"')}")`
+      : 'POSIX path of (choose folder with prompt "选择批量回放报告保存目录")';
+    try {
+      const { stdout } = await run('osascript', ['-e', script], { timeout: 120_000 });
+      const chosen = String(stdout ?? '').trim().replace(/\/+$/, '');
+      return chosen || null;
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform === 'win32') {
+    const ps = 'Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = "选择批量回放报告保存目录"; if ($d.ShowDialog() -eq "OK") { Write-Output $d.SelectedPath }';
+    try {
+      const { stdout } = await run('powershell', ['-NoProfile', '-Command', ps], { timeout: 120_000 });
+      const chosen = String(stdout ?? '').trim();
+      return chosen || null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const { stdout } = await run('zenity', ['--file-selection', '--directory', '--title=选择批量回放报告保存目录'], { timeout: 120_000 });
+    const chosen = String(stdout ?? '').trim();
+    return chosen || null;
+  } catch {
+    return null;
+  }
+}
+
+async function openDirectoryInOs(dirPath: string): Promise<void> {
+  if (process.platform === 'darwin') {
+    await run('open', [dirPath], { timeout: 5000 });
+    return;
+  }
+  if (process.platform === 'win32') {
+    await run('explorer.exe', [dirPath], { timeout: 5000 }).catch(() => undefined);
+    return;
+  }
+  await run('xdg-open', [dirPath], { timeout: 5000 });
+}
+
 process.once('SIGINT', () => void shutdown().finally(() => process.exit(0)));
 process.once('SIGTERM', () => void shutdown().finally(() => process.exit(0)));

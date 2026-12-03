@@ -8,7 +8,7 @@ _Record. Replay. Echo._
 
 在本机浏览器中操作 Android / iOS 应用，录制步骤、实时校验定位器、操作一台设备并让其他设备同步执行，然后回放。
 
-![Version](https://img.shields.io/badge/version-1.0.0-orange?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.0.7-orange?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)
 ![Appium](https://img.shields.io/badge/Appium-3.8.0-662D91?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)
@@ -19,7 +19,7 @@ _Record. Replay. Echo._
 
 [English](README.en.md) | 简体中文
 
-EchoBench 是一个**本机优先**的移动测试工作台。人在浏览器中点击设备镜像，工具同步操作真机或模拟器，通过 Appium 控件树识别目标，并把点击、输入、滑动、返回等动作记录为可编辑、可回放的 YAML DSL。它同时支持多设备实时画面、一台操作多台同步执行、实时定位器校验，以及基于当前步骤的 AI CSV 用例导出。
+EchoBench 是一个**本机优先**的移动测试工作台。人在浏览器中点击设备镜像，工具同步操作真机或模拟器，通过 Appium 控件树或相对比例坐标识别目标，并把点击、输入、滑动、返回等动作记录为可编辑、可回放的 YAML DSL。它同时支持多设备实时画面、一台操作多台同步执行、多机批量 YAML 回放（含统一初始页复位、格式化 JSON 报告落盘与第三方 API 实时上报）、实时定位器校验，以及基于当前步骤的 AI CSV 用例导出。
 
 当前版本既可以通过源码 + 浏览器运行，也可以构建 Electron 桌面版。桌面版复用同一套前端和服务端，自带 Chromium；Electron 桌面版在所有平台都会检查 GitHub Releases，有更新时提示版本、发布说明和下载地址，由用户手动下载安装；Web 模式不检查更新。
 
@@ -98,16 +98,19 @@ macOS 请把 `EchoBench.app` 拖到“应用程序”后再运行，不要直接
 
 ## 核心能力
 
-- **录制与回放** — 点击、输入、滑动、返回、双击、长按、缩放；支持单步调试和从任意步骤开始回放。
+- **录制与回放** — 点击、输入、滑动、返回、双击、长按、缩放；支持**控件优先 / 相对比例坐标（0~1）**双模式录制与切换、自动写入目标应用包名（`appPackage` / `bundleId`）、单步调试和从任意步骤开始回放。
+- **批量 YAML 回放与实时上报** — 指定 Android / iOS 平台批量导入 YAML，按文件名自然顺序（`1, 2…9, 10`）执行；支持**多机同测**与**分片均衡**两种分发策略（单设备同一时刻严格只跑 1 条用例）、统一初始页复位（重启应用 / DeepLink / Setup YAML / 仅拉起）、自定义报告目录，**每完成 1 条立即落盘 JSON 并异步推送第三方 API**（含默认预置 `packageId / platform / batchId / batchName` 且可自由增删）。
+- **省资源无画面开关** — 单设备工作台与批量回放均可按需开关实时视频流；批量回放默认关闭画面节省 CPU/内存，需要观察时可单帧抓拍或单台随时开启实时流。
 - **候选定位器与实时校验** — 每次点击生成多策略候选，用 Appium `/elements` 确认唯一性和元素范围；主定位失效时按唯一安全候选降级。
 - **断言** — 出现、可见/隐藏、可用/禁用、选中/未选中、文本匹配、内容为空和页面稳定；可作为独立 `wait` 步骤编辑。
-- **手势与键盘** — 设备画面上直接拖拽滑动；键盘输入默认开启，支持中文输入法，连续输入会合并成一条步骤。
+- **手势与键盘** — 设备画面上直接拖拽滑动（记录相对比例轨迹跨分辨率复用）；键盘输入默认开启，支持中文输入法，连续输入会合并成一条步骤。
 - **多端同步** — 操作任意一台设备，其他参与同步的 Android/iOS 设备一起执行点击、滑动、输入和返回；实时/同步开关独立，只操作不录制。
+- **iOS 跨机自适应连接** — 模拟器自动免签名启动；真机优先免签复用已装 WDA，未装或签名失效时自动匹配本机开发证书与描述文件重签安装。
 - **附加会话与元素树** — 接管已有 Appium 会话；展开原生控件层级、搜索属性、高亮元素并按节点精确生成定位器。
 - **多语言导出** — WebdriverIO JavaScript、Appium Python Client、Appium Java Client 三种可运行脚本。
 - **AI 用例导出** — 全局配置 OpenAI 兼容接口，人工填写用例标题，按行导出操作步骤和可选断言 CSV。
 - **启动环境自检** — 按操作系统检查 Node、Appium 驱动、adb、scrcpy、JDK、Android SDK 和 Xcode；缺失项提供安装入口。
-- **草稿与工作台** — 步骤、项目名、设备配置和回放策略自动缓存；草稿可恢复，步骤可拖拽排序、加标签和备注。
+- **草稿与工作台** — 步骤、项目名、设备配置、回放策略与批量回放配置自动缓存；草稿可恢复，步骤可拖拽排序、加标签和备注。
 
 ## 平台支持
 
@@ -149,6 +152,8 @@ Android 视频不经过 Appium 截图轮询，也不依赖 FFmpeg。scrcpy-serve
 | [YAML 脚本格式](docs/yaml.md) | 动作、断言、回放策略、候选定位器结构 |
 | [导出脚本](docs/export.md) | WebdriverIO、Python、Java 运行方式 |
 | [多端同步](docs/multi-device.md) | 一台操作、多台同步执行；实时/同步开关和平台风险 |
+| [批量 YAML 回放](docs/batch-replay.md) | 多机同测/分片均衡、自然顺序执行、统一初始页、省资源模式与报告目录 |
+| [第三方报告上报 API](docs/third-party-report-api.md) | 批量回放单条 JSON 报告格式、Webhook 上报协议与多语言服务端对接示例 |
 | [附加会话与元素树](docs/inspect-session.md) | Session ID、附加会话、元素树和按节点定位 |
 | [AI 用例导出](docs/ai-export.md) | OpenAI 兼容配置、CSV 结构和断言规则 |
 | [运行日志与清理](docs/operations.md) | 日志轮转、环境变量、停止顺序和残留进程 |

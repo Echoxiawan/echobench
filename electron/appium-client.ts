@@ -1,4 +1,4 @@
-import type { Locator, LocatorCandidate, Platform, Point, RecordedTap, SessionConfig, SessionState, Snapshot, Target, TypingSnapshot } from '../src/types.js';
+import type { Locator, LocatorCandidate, Platform, Point, RatioPoint, RecordedTap, SessionConfig, SessionState, Snapshot, Target, TypingSnapshot } from '../src/types.js';
 import { analyzeTarget, findFocusedNode, focusedTarget, isEditableNode, parseTree, type Rect } from './locator.js';
 
 const ELEMENT_KEY = 'element-6066-11e4-a52e-4f735466cecf';
@@ -39,17 +39,27 @@ export class AppiumClient {
     if (config.app) alwaysMatch['appium:app'] = config.app;
     if (android && config.packageName) alwaysMatch['appium:appPackage'] = config.packageName;
     if (android && config.activity) alwaysMatch['appium:appActivity'] = config.activity;
+    if (android && config.systemPort) alwaysMatch['appium:systemPort'] = config.systemPort;
+    if (android && config.mjpegServerPort) alwaysMatch['appium:mjpegServerPort'] = config.mjpegServerPort;
     if (!android && config.bundleId) alwaysMatch['appium:bundleId'] = config.bundleId;
     if (!android) {
       if (config.platformVersion) alwaysMatch['appium:platformVersion'] = config.platformVersion;
       alwaysMatch['appium:mjpegServerPort'] = config.mjpegServerPort ?? 9100;
       alwaysMatch['appium:showXcodeLog'] = true;
+      alwaysMatch['appium:wdaLaunchTimeout'] = 120_000;
+      alwaysMatch['appium:wdaStartupRetries'] = 3;
+      alwaysMatch['appium:wdaStartupRetryInterval'] = 10_000;
+      alwaysMatch['appium:useNewWDA'] = false;
+      if (config.usePreinstalledWDA) alwaysMatch['appium:usePreinstalledWDA'] = true;
       if (config.xcodeOrgId) alwaysMatch['appium:xcodeOrgId'] = config.xcodeOrgId;
       if (config.xcodeOrgId) alwaysMatch['appium:xcodeSigningId'] = config.xcodeSigningId || 'Apple Development';
       if (config.wdaBundleId) alwaysMatch['appium:updatedWDABundleId'] = config.wdaBundleId;
       if (config.wdaLocalPort) alwaysMatch['appium:wdaLocalPort'] = config.wdaLocalPort;
       if (config.derivedDataPath) alwaysMatch['appium:derivedDataPath'] = config.derivedDataPath;
-      if (config.allowProvisioning) alwaysMatch['appium:allowProvisioningDeviceRegistration'] = true;
+      if (config.allowProvisioning) {
+        alwaysMatch['appium:allowProvisioningUpdates'] = true;
+        alwaysMatch['appium:allowProvisioningDeviceRegistration'] = true;
+      }
     }
     const value = await this.request<{ sessionId?: string; capabilities?: unknown }>('POST', '/session', { capabilities: { alwaysMatch, firstMatch: [{}] } }, 180_000);
     const sessionId = value.sessionId;
@@ -79,7 +89,7 @@ export class AppiumClient {
         },
       });
     }
-    if (!config.multiDevice) await this.startSourceCache();
+    if (!config.multiDevice && !config.skipSourceCache) await this.startSourceCache();
     return this.session;
   }
 
@@ -151,6 +161,21 @@ export class AppiumClient {
   async screenshot(): Promise<string> {
     this.requireSession();
     return this.request<string>('GET', this.path('/screenshot'));
+  }
+
+  inspectCoordinateOnly(x: number, y: number): RecordedTap {
+    const session = this.requireSession();
+    const xRatio = clamp(x / session.width);
+    const yRatio = clamp(y / session.height);
+    return {
+      target: {
+        mode: 'coordinate',
+        label: `坐标 (${(xRatio * 100).toFixed(1)}%, ${(yRatio * 100).toFixed(1)}%)`,
+        coordinate: { xRatio, yRatio },
+      },
+      x,
+      y,
+    };
   }
 
   inspectCached(x: number, y: number): RecordedTap {
@@ -226,7 +251,9 @@ export class AppiumClient {
 
   async tap(target: Target): Promise<void> {
     let elementId: string | null = null;
-    try { elementId = target.locator ? await this.findElement(target.locator, true) : null; } catch { elementId = null; }
+    if (target.mode !== 'coordinate' && target.locator) {
+      try { elementId = await this.findElement(target.locator, true); } catch { elementId = null; }
+    }
     if (elementId) {
       await this.clickElement(elementId);
       return;
@@ -237,10 +264,77 @@ export class AppiumClient {
   }
 
   async input(target: Target, value: string, clearFirst: boolean): Promise<void> {
-    if (!target.locator) throw new Error('输入步骤必须包含控件定位器');
+    const session = this.requireSession();
+    if (target.mode === 'coordinate' || !target.locator) {
+      if (!target.coordinate) throw new Error('输入步骤既没有控件定位器，也没有相对坐标');
+      await this.inputAt(
+        Math.round(target.coordinate.xRatio * session.width),
+        Math.round(target.coordinate.yRatio * session.height),
+        value,
+        clearFirst,
+      );
+      return;
+    }
     const id = await this.findElement(target.locator, true);
     if (!id) throw new Error(`未找到输入控件：${target.locator.value}`);
     await this.setElementValue(id, value, clearFirst);
+  }
+
+  /** 先按坐标点击聚焦，再对当前激活元素（或键盘通路）执行清空与文本输入。 */
+  async inputAt(x: number, y: number, text: string, clearFirst: boolean): Promise<void> {
+    await this.performTap(x, y);
+    this.markAction();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const activeId = await this.activeElement();
+    if (activeId) {
+      if (clearFirst) {
+        await this.request('POST', this.path(`/element/${activeId}/clear`), {}).catch(() => undefined);
+      }
+      try {
+        await this.request('POST', this.path(`/element/${activeId}/value`), { text, value: [...text] });
+        this.markAction();
+        return;
+      } catch { /* 部分自绘输入框不支持对焦点元素直接 setValue，回退到文本键入。 */ }
+    }
+    const typed = await this.typeText(text);
+    if (!typed) throw new Error('坐标输入失败：点击坐标后未检测到可输入焦点');
+  }
+
+  async terminateApp(appId: string): Promise<boolean> {
+    const session = this.requireSession();
+    const args = session.platform === 'android' ? [{ appId }] : [{ bundleId: appId }];
+    try {
+      const result = await this.request<unknown>('POST', this.path('/execute/sync'), { script: 'mobile: terminateApp', args }, 15_000);
+      this.markAction();
+      return Boolean(result);
+    } catch {
+      return false;
+    }
+  }
+
+  async activateApp(appId: string): Promise<void> {
+    const session = this.requireSession();
+    const args = session.platform === 'android' ? [{ appId }] : [{ bundleId: appId }];
+    await this.executeScript('mobile: activateApp', args);
+    this.markAction();
+  }
+
+  async startAndroidActivity(appPackage: string, appActivity: string): Promise<void> {
+    const component = appActivity.includes('/')
+      ? appActivity
+      : `${appPackage}/${appActivity.startsWith('.') ? `${appPackage}${appActivity}` : appActivity.includes('.') ? appActivity : `.${appActivity}`}`;
+    await this.executeScript('mobile: startActivity', [{ component }]);
+    this.markAction();
+  }
+
+  async openDeepLink(url: string, appId?: string): Promise<void> {
+    const session = this.requireSession();
+    if (session.platform === 'android') {
+      await this.executeScript('mobile: deepLink', [appId ? { url, package: appId } : { url }]);
+    } else {
+      await this.executeScript('mobile: deepLink', [appId ? { url, bundleId: appId } : { url }]);
+    }
+    this.markAction();
   }
 
   async findElementId(locator: Locator): Promise<string | null> { return this.findElement(locator, true); }
@@ -364,7 +458,7 @@ export class AppiumClient {
     } catch { return null; }
   }
 
-  async swipe(direction: 'up' | 'down' | 'left' | 'right', duration: number, start?: Point, end?: Point): Promise<void> {
+  async swipe(direction: 'up' | 'down' | 'left' | 'right', duration: number, start?: Point, end?: Point, startRatio?: RatioPoint, endRatio?: RatioPoint): Promise<void> {
     const { width, height } = this.requireSession();
     const points = {
       up: [width * .5, height * .78, width * .5, height * .25],
@@ -373,8 +467,12 @@ export class AppiumClient {
       right: [width * .2, height * .5, width * .8, height * .5],
     }[direction];
     const [x1, y1, x2, y2] = points.map(Math.round);
-    const from = start ?? { x: x1, y: y1 };
-    const to = end ?? { x: x2, y: y2 };
+    const from = startRatio
+      ? { x: Math.round(startRatio.xRatio * width), y: Math.round(startRatio.yRatio * height) }
+      : (start ?? { x: x1, y: y1 });
+    const to = endRatio
+      ? { x: Math.round(endRatio.xRatio * width), y: Math.round(endRatio.yRatio * height) }
+      : (end ?? { x: x2, y: y2 });
     await this.actions([{ type: 'pointer', id: 'finger1', parameters: { pointerType: 'touch' }, actions: [
       { type: 'pointerMove', duration: 0, x: from.x, y: from.y, origin: 'viewport' }, { type: 'pointerDown', button: 0 },
       { type: 'pause', duration: 120 }, { type: 'pointerMove', duration, x: to.x, y: to.y, origin: 'viewport' }, { type: 'pointerUp', button: 0 },

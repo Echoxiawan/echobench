@@ -1,4 +1,4 @@
-import type { Locator, LocatorStrategy, ProjectScript, ReplaySettings, Step, StepPolicy, Target } from '../src/types.js';
+import type { Locator, LocatorStrategy, ProjectScript, RatioPoint, ReplaySettings, Step, StepPolicy, Target, TargetMode } from '../src/types.js';
 import { defaultReplaySettings } from '../src/types.js';
 import { resolvePolicy } from './replay.js';
 
@@ -8,8 +8,9 @@ export type ExportPolicy = Omit<Required<StepPolicy>, 'locatorFallback' | 'coord
 export interface PlannedStep {
   action: Step['action'];
   description: string;
+  mode?: TargetMode;
   locator?: Locator;
-  coordinate?: { xRatio: number; yRatio: number };
+  coordinate?: RatioPoint;
   value?: string;
   clearFirst?: boolean;
   secret?: boolean;
@@ -18,6 +19,8 @@ export interface PlannedStep {
   scale?: number;
   start?: { x: number; y: number };
   end?: { x: number; y: number };
+  startRatio?: RatioPoint;
+  endRatio?: RatioPoint;
   condition?: string;
   expect?: string;
   match?: string;
@@ -69,6 +72,11 @@ function exportTarget(target: Target | undefined): Target | undefined {
   if (!target) return undefined;
   const next: Target = {};
   if (target.label !== undefined) next.label = target.label;
+  if (target.mode === 'coordinate') {
+    next.mode = 'coordinate';
+    if (target.coordinate) next.coordinate = { xRatio: target.coordinate.xRatio, yRatio: target.coordinate.yRatio };
+    return next;
+  }
   if (target.locator) {
     next.locator = { strategy: target.locator.strategy, value: target.locator.value };
   } else if (target.coordinate) {
@@ -90,14 +98,14 @@ function exportStep(step: Step): Step {
 
   const target = exportTarget(step.target);
   if (step.action === 'tap' || step.action === 'doubleTap' || step.action === 'longPress') {
-    if (!target?.locator && !target?.coordinate) {
+    if ((!target?.locator && !target?.coordinate) || (target?.mode === 'coordinate' && !target.coordinate)) {
       throw new Error(`步骤「${step.description}」没有选定的定位方式，无法导出`);
     }
     return withPolicy({ ...step, target });
   }
   if (step.action === 'input') {
-    if (!target?.locator) {
-      throw new Error(`输入步骤「${step.description}」必须包含选定的控件定位器，无法导出`);
+    if (!target?.locator && !target?.coordinate) {
+      throw new Error(`输入步骤「${step.description}」必须包含选定的控件定位器或相对坐标，无法导出`);
     }
     return withPolicy({ ...step, target });
   }
@@ -140,12 +148,13 @@ function planStep(step: Step, settings: ReplaySettings): PlannedStep {
   const base: PlannedStep = {
     action: step.action,
     description: step.description,
+    mode: target?.mode,
     locator: target?.locator,
     policy: planPolicy(policy),
     coordinate: target?.coordinate,
   };
   if (step.action === 'input') return { ...base, value: step.value, clearFirst: step.clearFirst, secret: step.secret };
-  if (step.action === 'swipe') return { ...base, direction: step.direction, duration: step.duration, start: step.start, end: step.end };
+  if (step.action === 'swipe') return { ...base, direction: step.direction, duration: step.duration, start: step.start, end: step.end, startRatio: step.startRatio, endRatio: step.endRatio };
   if (step.action === 'longPress') return { ...base, duration: step.duration };
   if (step.action === 'pinch') return { ...base, direction: step.direction, duration: step.duration, scale: step.scale };
   if (step.action === 'wait') return { ...base, condition: step.condition ?? 'exists', expect: step.expect, match: step.match, timeout: step.timeout };

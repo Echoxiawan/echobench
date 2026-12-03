@@ -60,7 +60,7 @@ Tunnel registry port not found. Please run the tunnel creation script first.
 
 **Tunnel creation requires a USB connection.** A device connected only over Wi-Fi/LAN may appear online but still cannot establish the RemoteXPC tunnel Appium needs; `devicectl` usually reports `transportType: localNetwork` and `tunnelState: disconnected`.
 
-EchoBench reads the device version automatically and prefers devicectl for discovery, but the tunnel still has to be started separately:
+EchoBench reads the device OS version automatically and lets XCUITest choose the appropriate transport (`usbmuxd` for iOS 15/16, RemoteXPC/`devicectl` for iOS 17/18+), and automatically reuses preinstalled WDA or falls back to local Xcode signing when WDA is missing/expired. On iOS 17/18+ real devices, the RemoteXPC tunnel still needs to be started separately:
 
 1. Connect the iPhone over USB, unlock it, trust the computer, and enable Developer Mode.
 2. In a new terminal at the project root, run (root is required):

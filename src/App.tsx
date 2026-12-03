@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AlertTriangle, Bug, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, CircleStop, Code2, Copy, Crosshair, FileInput, FileSpreadsheet, FileText, FolderOpen, GripVertical, Hand, Keyboard, Languages, LayoutGrid, MonitorSmartphone, MousePointerClick, Pencil, Play, Radio, RefreshCw, Save, Send, Settings2, Smartphone, Sparkles, Stethoscope, Trash2, Unplug, Undo2, Wifi, WifiOff, X, XCircle, ZoomIn, ZoomOut } from 'lucide-react';
-import type { AiConfig, AppInfo, Device, DoctorReport, ElementTreeResponse, KeyName, Locator, LocatorStrategy, MultiAction, MultiActionResult, MultiDeviceSelection, MultiDeviceStatus, MultiSessionStatus, Platform, ProjectScript, RecordedTap, ReplayActivity, ReplaySettings, ReplayStepResult, SessionConfig, SessionState, Step, SystemInfo, Target, TextMatch, WaitCondition } from './types';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AlertTriangle, Bug, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, CircleStop, Code2, Copy, Crosshair, Download, FileInput, FileSpreadsheet, FileText, FolderOpen, GripVertical, Hand, Keyboard, Languages, Layers, LayoutGrid, MonitorSmartphone, MousePointerClick, Pencil, Play, Radio, RefreshCw, Save, Send, Settings2, Smartphone, Sparkles, Stethoscope, Trash2, Unplug, Undo2, Video, VideoOff, Wifi, WifiOff, X, XCircle, ZoomIn, ZoomOut } from 'lucide-react';
+import type { AiConfig, AppInfo, Device, DoctorReport, ElementTreeResponse, KeyName, Locator, LocatorStrategy, MultiAction, MultiActionResult, MultiDeviceSelection, MultiDeviceStatus, MultiSessionStatus, Platform, ProjectScript, RecordedTap, ReplayActivity, ReplaySettings, ReplayStepResult, SessionConfig, SessionState, Step, SystemInfo, Target, TargetMode, TextMatch, WaitCondition } from './types';
+import { BatchWorkspace } from './BatchWorkspace';
 import { buildConnectionDiagnostic, type ConnectionDiagnostic } from './connection-diagnostic';
 import { loadAiConfig, normalizeAiConfig, saveAiConfig } from './ai-config';
 import { autoInstallCandidates } from './setup-plan';
@@ -76,6 +77,12 @@ export function App() {
   const [assertExpect, setAssertExpect] = useState('');
   const [assertMatch, setAssertMatch] = useState<TextMatch>('contains');
   const [multiOpen, setMultiOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [liveMirror, setLiveMirror] = useState<boolean>(() => {
+    try { return localStorage.getItem('echobench:live-mirror') !== '0'; } catch { return true; }
+  });
+  const [recordMode, setRecordMode] = useState<TargetMode>('locator');
+  const [coordEdit, setCoordEdit] = useState<{ xPct: string; yPct: string } | null>(null);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiConfig, setAiConfig] = useState<AiConfig>(() => loadAiConfig());
   const [aiTitle, setAiTitle] = useState('');
@@ -166,10 +173,25 @@ export function App() {
     catch (cause) { setError(errorText(locale, cause)); }
     finally { if (manual) setDiscoveringDevices(false); }
   }, []);
+  const toggleLiveMirror = async () => {
+    const next = !liveMirror;
+    setLiveMirror(next);
+    try { localStorage.setItem('echobench:live-mirror', next ? '1' : '0'); } catch { /* 忽略存储异常。 */ }
+    if (!next && session) {
+      await window.studio.stopVideo().catch(() => undefined);
+      setStreamStatus('playing');
+      showToast(t('已关闭实时画面（省资源模式）'));
+    } else if (next && session) {
+      setStreamStatus(session.video === 'none' ? 'playing' : 'loading');
+      setStreamNonce((v) => v + 1);
+      showToast(t('已开启实时画面'));
+    }
+  };
+
   const refresh = useCallback(async (event?: React.MouseEvent<HTMLButtonElement>) => {
     event?.currentTarget.blur();
     if (!session) return;
-    if (session.video === 'none') {
+    if (session.video === 'none' || !liveMirror) {
       try {
         setError('');
         const shot = await window.studio.screenshot().catch(() => null);
@@ -196,7 +218,7 @@ export function App() {
     // 首屏底图与控件树改为后台异步刷新，绝不阻塞视频重连，也不再因 10 秒级 getPageSource 引发延迟触发。
     void window.studio.screenshot().then((shot) => { if (shot) setInitialShot(shot); }).catch(() => undefined);
     void window.studio.refreshSource().catch(() => undefined);
-  }, [session, locale, showToast, t]);
+  }, [session, liveMirror, locale, showToast, t]);
 
   useEffect(() => {
     // 新页面不继承后端旧会话；刷新、崩溃恢复和重新打开都会从干净状态开始。
@@ -264,6 +286,7 @@ export function App() {
     setLabelEdit((current) => current?.mode === 'step' ? null : current);
     setNoteEdit(null);
     setInputEdit(null);
+    setCoordEdit(null);
   }, [selected]);
   useEffect(() => {
     if (!picked) setLabelEdit((current) => current?.mode === 'picked' ? null : current);
@@ -338,7 +361,7 @@ export function App() {
   const advancedConfigCount = config.platform === 'android'
     ? [config.app, config.packageName, config.activity].filter((value) => Boolean(value?.trim())).length
     : [config.app, config.bundleId, config.xcodeOrgId, config.xcodeSigningId, config.wdaBundleId, config.allowProvisioning ? '1' : ''].filter((value) => Boolean(value?.trim())).length;
-  const hasModalOpen = Boolean(clearStage !== 0 || connectionFailure || logsOpen || doctorOpen || settingsOpen || aiOpen || attachOpen || multiOpen);
+  const hasModalOpen = Boolean(clearStage !== 0 || connectionFailure || logsOpen || doctorOpen || settingsOpen || aiOpen || attachOpen || multiOpen || batchOpen);
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -383,17 +406,24 @@ export function App() {
   const filteredDevices = devices.filter((device) => device.platform === config.platform);
   const script = useMemo<ProjectScript>(() => ({
     version: 1, name: projectName, platform: config.platform,
-    capabilities: Object.fromEntries(Object.entries({
-      udid: config.deviceId,
-      app: config.app,
-      appPackage: config.packageName,
-      appActivity: config.activity,
-      bundleId: config.bundleId,
-      xcodeOrgId: config.xcodeOrgId,
-      xcodeSigningId: config.xcodeSigningId,
-      wdaBundleId: config.wdaBundleId,
-      allowProvisioning: config.allowProvisioning ? 'true' : undefined,
-    }).filter(([, value]) => value).map(([key, value]) => [key, value!])),
+    capabilities: Object.fromEntries(Object.entries(
+      config.platform === 'android'
+        ? {
+          udid: config.deviceId,
+          app: config.app,
+          appPackage: config.packageName,
+          appActivity: config.activity,
+        }
+        : {
+          udid: config.deviceId,
+          app: config.app,
+          bundleId: config.bundleId,
+          xcodeOrgId: config.xcodeOrgId,
+          xcodeSigningId: config.xcodeSigningId,
+          wdaBundleId: config.wdaBundleId,
+          allowProvisioning: config.allowProvisioning ? 'true' : undefined,
+        },
+    ).filter(([, value]) => value).map(([key, value]) => [key, value!])),
     replay: settings,
     steps,
   }), [config, projectName, settings, steps]);
@@ -576,10 +606,17 @@ export function App() {
       if (chosen && chosen.status !== 'device') {
         throw new Error(t('设备当前不可用（{status}）：请解锁手机、信任电脑并重新连接 USB，或选择在线设备', { status: chosen.status }));
       }
-      setStreamStatus('loading');
+      setStreamStatus(liveMirror ? 'loading' : 'playing');
       const created = await window.studio.createSession(config);
+      if (created.foregroundApp) {
+        setConfig((old) => (
+          created.platform === 'android'
+            ? { ...old, packageName: old.packageName || created.foregroundApp, activity: old.activity || created.foregroundActivity }
+            : { ...old, bundleId: old.bundleId || created.foregroundApp }
+        ));
+      }
       // 会话建立后立刻抓一张首屏，手机画面挂载时就能显示，避免 scrcpy 黑首帧。
-      const shot = await window.studio.screenshot().catch(() => null);
+      const shot = liveMirror ? await window.studio.screenshot().catch(() => null) : null;
       setInitialShot(shot);
       setSession(created);
     } catch (cause) {
@@ -651,9 +688,9 @@ export function App() {
     await runTask('读取控件并点击…', async () => {
       await commitTyping();
       typedBufferRef.current = '';
-      const result = await window.studio.tap(x, y, recording);
+      const result = await window.studio.tap(x, y, recording, recordMode);
       if (recording) {
-        if (isKeypadTarget(result.target)) {
+        if (recordMode !== 'coordinate' && isKeypadTarget(result.target)) {
           // 自绘数字键盘：把按键合并成输入步骤，回放时不依赖键盘是否展开。
           const snapshot = await window.studio.typingSnapshot().catch(() => null);
           if (snapshot?.target?.locator) {
@@ -665,10 +702,24 @@ export function App() {
             return;
           }
         }
-        const step: Step = { id: uid(), action: 'tap', target: result.target, description: `点击「${result.target.label || '坐标目标'}」` };
+        const target = recordMode === 'coordinate'
+          ? { ...result.target, mode: 'coordinate' as const }
+          : result.target;
+        const step: Step = { id: uid(), action: 'tap', target, description: `点击「${target.label || '坐标目标'}」` };
         setSteps((old) => [...old, step]);
         setSelected(steps.length);
         setPicked(null);
+        // 若当前尚未记录目标应用标识，录制点击后顺手自动探测并写入配置，确保保存的 YAML 带 appPackage / bundleId。
+        if ((config.platform === 'android' && !config.packageName?.trim()) || (config.platform === 'ios' && !config.bundleId?.trim())) {
+          void window.studio.currentApp().then((fg) => {
+            if (!fg.appId) return;
+            setConfig((old) => (
+              old.platform === 'android'
+                ? { ...old, packageName: old.packageName || fg.appId || undefined, activity: old.activity || fg.activity || undefined }
+                : { ...old, bundleId: old.bundleId || fg.appId || undefined }
+            ));
+          }).catch(() => undefined);
+        }
       }
     });
   };
@@ -718,10 +769,12 @@ export function App() {
       ? deltaX < 0 ? 'left' : 'right'
       : deltaY < 0 ? 'up' : 'down';
     const duration = Math.max(100, Math.min(5000, Math.round(performance.now() - drag.startedAt)));
+    const startRatio = { xRatio: Number((start.x / session.width).toFixed(4)), yRatio: Number((start.y / session.height).toFixed(4)) };
+    const endRatio = { xRatio: Number((end.x / session.width).toFixed(4)), yRatio: Number((end.y / session.height).toFixed(4)) };
     void runTask('执行滑动…', async () => {
       await commitTyping();
       await window.studio.swipe(direction, duration, start, end);
-      if (recording) setSteps((old) => [...old, { id: uid(), action: 'swipe', direction, duration, start, end, description: t('{direction}滑 {distance}px', { direction: t(directionName(direction)), distance }) }]);
+      if (recording) setSteps((old) => [...old, { id: uid(), action: 'swipe', direction, duration, startRatio, endRatio, description: t('{direction}滑 {distance}px', { direction: t(directionName(direction)), distance }) }]);
     });
     setTimeout(() => { suppressTapRef.current = false; }, 0);
   };
@@ -732,13 +785,18 @@ export function App() {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
   const addInput = () => runTask('正在输入…', async () => {
-    if (!selectedTarget?.locator) throw new Error('请先在步骤列表中选择一个带定位器的点击步骤');
+    if (!selectedTarget || (!selectedTarget.locator && !selectedTarget.coordinate)) {
+      throw new Error('请先在步骤列表中选择一个带定位器或相对坐标的点击步骤');
+    }
     await commitTyping();
     typedBufferRef.current = '';
-    await window.studio.input(selectedTarget, inputValue, true);
+    const effectiveTarget: Target = recordMode === 'coordinate' && selectedTarget.coordinate
+      ? { ...selectedTarget, mode: 'coordinate' }
+      : selectedTarget;
+    await window.studio.input(effectiveTarget, inputValue, true);
     if (recording) {
-      const secret = isPasswordTarget(selectedTarget);
-      setSteps((old) => [...old, { id: uid(), action: 'input', target: selectedTarget, value: inputValue, clearFirst: true, secret, description: `输入「${maskInput(inputValue)}」` }]);
+      const secret = isPasswordTarget(effectiveTarget);
+      setSteps((old) => [...old, { id: uid(), action: 'input', target: effectiveTarget, value: inputValue, clearFirst: true, secret, description: `输入「${maskInput(inputValue)}」` }]);
     }
     setInputValue('');
   });
@@ -747,8 +805,10 @@ export function App() {
     await commitTyping();
     const points = defaultSwipePoints(direction, session.width, session.height);
     const distance = Math.round(Math.hypot(points.end.x - points.start.x, points.end.y - points.start.y));
+    const startRatio = { xRatio: Number((points.start.x / session.width).toFixed(4)), yRatio: Number((points.start.y / session.height).toFixed(4)) };
+    const endRatio = { xRatio: Number((points.end.x / session.width).toFixed(4)), yRatio: Number((points.end.y / session.height).toFixed(4)) };
     await window.studio.swipe(direction, 520, points.start, points.end);
-    if (recording) setSteps((old) => [...old, { id: uid(), action: 'swipe', direction, duration: 520, start: points.start, end: points.end, description: t('{direction}滑 {distance}px', { direction: t(directionName(direction)), distance }) }]);
+    if (recording) setSteps((old) => [...old, { id: uid(), action: 'swipe', direction, duration: 520, startRatio, endRatio, description: t('{direction}滑 {distance}px', { direction: t(directionName(direction)), distance }) }]);
   });
   const addBack = () => runTask('执行返回…', async () => { await commitTyping(); await window.studio.back(); if (recording) setSteps((old) => [...old, { id: uid(), action: 'back', description: '返回上一页' }]); });
   const runGesture = (gesture: 'doubleTap' | 'longPress' | 'pinchOut' | 'pinchIn') => runTask('执行手势…', async () => {
@@ -938,6 +998,99 @@ export function App() {
     }
     setLabelEdit(null);
   };
+  const toggleSelectedTargetMode = () => {
+    if (selected === null || !selectedTarget) return;
+    const isCoord = selectedTarget.mode === 'coordinate' || !selectedTarget.locator;
+    if (isCoord) {
+      if (!selectedTarget.locator) {
+        setError(t('该步骤没有控件定位器，可连接设备后点击「重识」解析控件'));
+        return;
+      }
+      setSteps((old) => old.map((step, index) => (
+        index === selected && 'target' in step && step.target
+          ? { ...step, target: { ...step.target, mode: 'locator' } } as Step
+          : step
+      )));
+      showToast(t('已切换为控件定位模式'));
+    } else {
+      if (!selectedTarget.coordinate) {
+        setError(t('该步骤没有相对坐标记录'));
+        return;
+      }
+      setSteps((old) => old.map((step, index) => (
+        index === selected && 'target' in step && step.target
+          ? { ...step, target: { ...step.target, mode: 'coordinate' } } as Step
+          : step
+      )));
+      showToast(t('已切换为相对坐标模式'));
+    }
+  };
+  const startEditCoordinate = (target: Target) => {
+    const xPct = ((target.coordinate?.xRatio ?? 0.5) * 100).toFixed(2);
+    const yPct = ((target.coordinate?.yRatio ?? 0.5) * 100).toFixed(2);
+    setCoordEdit({ xPct, yPct });
+    setEditLocator(null);
+    setLabelEdit(null);
+    setNoteEdit(null);
+    setInputEdit(null);
+  };
+  const applyCoordinateEdit = () => {
+    if (!coordEdit || selected === null) return;
+    const xVal = Number(coordEdit.xPct);
+    const yVal = Number(coordEdit.yPct);
+    if (!Number.isFinite(xVal) || !Number.isFinite(yVal) || xVal < 0 || xVal > 100 || yVal < 0 || yVal > 100) {
+      setError(t('相对坐标百分比必须在 0 到 100 之间'));
+      return;
+    }
+    const xRatio = Number((xVal / 100).toFixed(4));
+    const yRatio = Number((yVal / 100).toFixed(4));
+    setSteps((old) => old.map((step, index) => (
+      index === selected && 'target' in step && step.target
+        ? { ...step, target: { ...step.target, mode: 'coordinate', coordinate: { xRatio, yRatio } } } as Step
+        : step
+    )));
+    setCoordEdit(null);
+    showToast(t('相对坐标已更新'));
+  };
+  const exportSingleReplayJson = () => {
+    if (!replay) return;
+    const report = {
+      reportVersion: 1,
+      mode: 'single',
+      title: projectName,
+      platform: config.platform,
+      device: {
+        deviceId: config.deviceId || 'unknown',
+        resolution: session ? `${session.width}x${session.height}` : 'unknown',
+      },
+      status: replay.status,
+      startedAt: new Date(replay.startedAt).toISOString(),
+      finishedAt: replay.finishedAt ? new Date(replay.finishedAt).toISOString() : null,
+      durationMs: replay.duration ?? 0,
+      steps: Object.values(replay.results)
+        .sort((a, b) => a.index - b.index)
+        .map((r) => ({
+          index: r.index + 1,
+          action: r.action,
+          description: r.description,
+          status: r.status,
+          durationMs: r.duration ?? 0,
+          attempts: r.attempts ?? 0,
+          retried: r.retried ?? 0,
+          waitedMs: r.waited ?? 0,
+          message: r.message ?? null,
+        })),
+    };
+    const blob = new Blob([`${JSON.stringify(report, null, 2)}\n`], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `echobench-single-report-${Date.now()}.json`;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    showToast(t('测试报告 JSON 已导出'));
+  };
+
   const applyLocatorEdit = (locator: Locator) => {
     if (!editLocator || !locator.value.trim()) return;
     if (editLocator.mode === 'step' && selected !== null) {
@@ -990,9 +1143,60 @@ export function App() {
       setRecording(wasRecording);
     }
   });
+  const inferAndroidPackageFromSteps = (stepList: Step[]): string | null => {
+    for (const item of stepList) {
+      if (!('target' in item) || !item.target) continue;
+      const values = [
+        item.target.locator?.value,
+        ...(item.target.candidates ?? []).map((c) => c.locator.value),
+      ].filter((v): v is string => Boolean(v));
+      for (const value of values) {
+        const match = value.match(/([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+):id\//);
+        if (match && !/^android$|^com\.android\.systemui$/i.test(match[1])) {
+          return match[1];
+        }
+      }
+    }
+    return null;
+  };
+
+  const buildScriptWithAppId = async (base: ProjectScript): Promise<ProjectScript> => {
+    const hasAppId = base.platform === 'android' ? Boolean(base.capabilities.appPackage?.trim()) : Boolean(base.capabilities.bundleId?.trim());
+    if (hasAppId) return base;
+    let appId: string | null = null;
+    let activity: string | null = null;
+    // 1. 优先从活跃会话或已选在线 Android 设备实时探测前台应用
+    if (session || (base.platform === 'android' && config.deviceId)) {
+      const fg = await window.studio.currentApp(base.platform === 'android' ? config.deviceId : undefined).catch(() => ({ appId: null, activity: null }));
+      appId = fg.appId ?? null;
+      activity = fg.activity ?? null;
+    }
+    // 2. Android 离线兜底：从已录制步骤的 resource-id 中反推包名（如 com.vcfc.alsahm:id/...）
+    if (!appId && base.platform === 'android') {
+      appId = inferAndroidPackageFromSteps(base.steps);
+    }
+    if (!appId) return base;
+    setConfig((old) => (
+      old.platform === 'android'
+        ? { ...old, packageName: old.packageName || appId || undefined, activity: old.activity || activity || undefined }
+        : { ...old, bundleId: old.bundleId || appId || undefined }
+    ));
+    return {
+      ...base,
+      capabilities: {
+        ...base.capabilities,
+        ...(base.platform === 'android'
+          ? { appPackage: appId, ...(activity ? { appActivity: activity } : {}) }
+          : { bundleId: appId }),
+      },
+    };
+  };
+
   const save = () => runTask('保存脚本…', async () => {
     const committed = await commitTyping();
-    await window.studio.saveYaml(committed ? { ...script, steps: withInputStep(script.steps, committed) } : script);
+    const base = committed ? { ...script, steps: withInputStep(script.steps, committed) } : script;
+    const enriched = await buildScriptWithAppId(base);
+    await window.studio.saveYaml(enriched);
     showToast(t('脚本已保存'));
   });
   const open = () => runTask('载入脚本…', async () => { const loaded = await window.studio.openYaml(); if (loaded) { resetTyping(); setSteps(loaded.steps); setConfig((old) => ({ ...old, platform: loaded.platform, deviceId: loaded.capabilities.udid ?? old.deviceId, app: loaded.capabilities.app, packageName: loaded.capabilities.appPackage, activity: loaded.capabilities.appActivity, bundleId: loaded.capabilities.bundleId, xcodeOrgId: loaded.capabilities.xcodeOrgId, xcodeSigningId: loaded.capabilities.xcodeSigningId, wdaBundleId: loaded.capabilities.wdaBundleId, allowProvisioning: loaded.capabilities.allowProvisioning === 'true' })); setSettings({ ...defaultReplaySettings, ...loaded.replay }); setProjectName(loaded.name); setSelected(null); setReplay(null); setActivity(null); setActivityLog({}); setDebugResults({}); setClearStage(0); setPicked(null); setEditLocator(null); } });
@@ -1241,6 +1445,9 @@ export function App() {
         <button className="multi-entry" onClick={() => setMultiOpen(true)} title={t('多台设备实时画面与同步操作')}>
           <MonitorSmartphone /><span>{t('多端同步')}</span><em>{t('{count} 台在线', { count: onlineDeviceCount })}</em>
         </button>
+        <button className="multi-entry batch-entry" onClick={() => setBatchOpen(true)} title={t('批量 YAML 多设备并行回放、统一初始页与报告上报')}>
+          <Layers /><span>{t('批量回放')}</span>
+        </button>
         <span className="toolbar-sep" />
         <div className="toolbar-group">
           <button onClick={open} title={t('载入脚本')}><FolderOpen /><span>{t('载入')}</span></button>
@@ -1335,12 +1542,33 @@ export function App() {
       </aside>
 
       <section className="mirror-panel panel">
-        <div className="mirror-head"><PanelTitle index="03" title={t('实时设备画面')} icon={<Radio />} /><button onClick={refresh} disabled={!session}><RefreshCw />{session?.video === 'none' ? t('刷新截图') : t('重连画面')}</button></div>
+        <div className="mirror-head">
+          <PanelTitle index="03" title={t('实时设备画面')} icon={<Radio />} />
+          <div className="mirror-head-actions">
+            <button
+              className={liveMirror ? 'live-toggle on' : 'live-toggle'}
+              onClick={() => void toggleLiveMirror()}
+              title={t('关闭实时画面可在批量或长回放时节省 CPU 与内存资源')}
+            >
+              {liveMirror ? <Video /> : <VideoOff />}
+              {liveMirror ? t('实时画面：开') : t('实时画面：关')}
+            </button>
+            <button onClick={refresh} disabled={!session}>
+              <RefreshCw />{session?.video === 'none' || !liveMirror ? t('刷新截图') : t('重连画面')}
+            </button>
+          </div>
+        </div>
         <div className="stage">
           <div className="grid-lines" />
           {session ? <div className={`phone ${recording ? 'is-recording' : ''}`} style={{ aspectRatio: `${session.width} / ${session.height}`, '--phone-ratio': String(session.width / session.height) } as unknown as React.CSSProperties}>
-            {session.video === 'none'
-              ? initialShot ? <img className="static-mirror" src={`data:image/png;base64,${initialShot}`} alt={t('附加会话截图')} draggable={false} /> : <div className="static-mirror-empty"><RefreshCw /><span>{t('附加会话暂无截图')}</span><button onClick={() => void refresh()} disabled={Boolean(busy)}>{t('刷新截图')}</button></div>
+            {session.video === 'none' || !liveMirror
+              ? initialShot
+                ? <img className="static-mirror" src={`data:image/png;base64,${initialShot}`} alt={t('设备静态截图')} draggable={false} />
+                : <div className="static-mirror-empty">
+                    <VideoOff />
+                    <span>{!liveMirror ? t('实时画面已关闭（省资源模式）') : t('附加会话暂无截图')}</span>
+                    <button onClick={() => void refresh()} disabled={Boolean(busy)}>{t('刷新截图')}</button>
+                  </div>
               : session.platform === 'android'
                 ? <AndroidVideo nonce={streamNonce} initialShot={initialShot} setStreamStatus={setStreamStatus} setError={setError} />
                 : <IosVideo key={`ios-${streamNonce}`} nonce={streamNonce} setStreamStatus={setStreamStatus} setError={setError} />}
@@ -1351,13 +1579,13 @@ export function App() {
               <circle className="drag-start" cx={dragTrace.startX} cy={dragTrace.startY} r="1.8" />
               <circle className="drag-end" cx={dragTrace.endX} cy={dragTrace.endY} r="2.2" />
             </svg>}
-            {!picked && !elementHighlight && selectedTarget?.bounds && <div className="step-highlight" style={{ left: `${selectedTarget.bounds.x / session.width * 100}%`, top: `${selectedTarget.bounds.y / session.height * 100}%`, width: `${selectedTarget.bounds.width / session.width * 100}%`, height: `${selectedTarget.bounds.height / session.height * 100}%` }} />}
-            {!picked && !elementHighlight && !selectedTarget?.bounds && selectedTarget?.coordinate && <div className="step-point" style={{ left: `${selectedTarget.coordinate.xRatio * 100}%`, top: `${selectedTarget.coordinate.yRatio * 100}%` }} />}
+            {!picked && !elementHighlight && selectedTarget?.bounds && selectedTarget.mode !== 'coordinate' && <div className="step-highlight" style={{ left: `${selectedTarget.bounds.x / session.width * 100}%`, top: `${selectedTarget.bounds.y / session.height * 100}%`, width: `${selectedTarget.bounds.width / session.width * 100}%`, height: `${selectedTarget.bounds.height / session.height * 100}%` }} />}
+            {!picked && !elementHighlight && (selectedTarget?.mode === 'coordinate' || !selectedTarget?.bounds) && selectedTarget?.coordinate && <div className="step-point" style={{ left: `${selectedTarget.coordinate.xRatio * 100}%`, top: `${selectedTarget.coordinate.yRatio * 100}%` }} />}
             {picked?.target.bounds && <div className="pick-box" style={{ left: `${picked.target.bounds.x / session.width * 100}%`, top: `${picked.target.bounds.y / session.height * 100}%`, width: `${picked.target.bounds.width / session.width * 100}%`, height: `${picked.target.bounds.height / session.height * 100}%` }} />}
             {elementHighlight && <div className="element-highlight" style={{ left: `${elementHighlight.x / session.width * 100}%`, top: `${elementHighlight.y / session.height * 100}%`, width: `${elementHighlight.width / session.width * 100}%`, height: `${elementHighlight.height / session.height * 100}%` }} />}
-            {recording && <div className="rec-badge"><i />{t('录制中')}</div>}
+            {recording && <div className="rec-badge"><i />{recordMode === 'coordinate' ? t('坐标录制中') : t('录制中')}</div>}
             {picking && <div className="pick-hint"><Crosshair />{t('元素拾取中 · 点击画面只读取定位器')}</div>}
-            {streamStatus !== 'playing' && <div className="stream-state"><RefreshCw />{streamStatus === 'failed' ? t('视频流连接失败，请重连画面') : t('正在连接实时视频流…')}</div>}
+            {liveMirror && session.video !== 'none' && streamStatus !== 'playing' && <div className="stream-state"><RefreshCw />{streamStatus === 'failed' ? t('视频流连接失败，请重连画面') : t('正在连接实时视频流…')}</div>}
           </div> : <div className="empty-device">
             <Smartphone />
             <b>{t('尚未连接设备')}</b>
@@ -1379,9 +1607,32 @@ export function App() {
         <div className="statusbar">
           <span><i className={session ? 'green' : ''} />{session ? `${session.platform.toUpperCase()} · ${session.width} × ${session.height}` : 'OFFLINE'}</span>
           <div className="status-actions">
+            <button
+              className={recordMode === 'coordinate' ? 'coord-mode on' : 'coord-mode'}
+              onClick={() => setRecordMode((m) => (m === 'locator' ? 'coordinate' : 'locator'))}
+              title={t('切换录制方式：控件优先或纯相对比例坐标录制')}
+            >
+              <MousePointerClick />{recordMode === 'coordinate' ? t('模式：相对坐标') : t('模式：控件优先')}
+            </button>
             <button className={picking ? 'picking' : ''} onClick={() => { setPicking(!picking); if (picking) { setPicked(null); setEditLocator(null); } }} disabled={!session} title={t('开启后点击设备画面只读取控件定位器，不会操作设备')}><Crosshair />{picking ? t('拾取中') : t('元素拾取')}</button>
             <button className={keyboard ? 'keyboard' : ''} onClick={() => setKeyboard(!keyboard)} disabled={!session} title={t('开启后可以直接用电脑键盘向设备输入')}><Keyboard />{keyboard ? t('键盘已开启') : t('键盘输入')}</button>
-            <button className={recording ? 'recording' : ''} onClick={() => { const next = !recording; setRecording(next); if (next && session) void window.studio.refreshSource().catch((cause) => setError(errorText(locale, cause))); }}>{recording ? <CircleStop /> : <Radio />}{recording ? t('停止记录') : t('开始记录')}</button>
+            <button className={recording ? 'recording' : ''} onClick={() => {
+              const next = !recording;
+              setRecording(next);
+              if (next && session) {
+                void window.studio.refreshSource().catch((cause) => setError(errorText(locale, cause)));
+                if ((config.platform === 'android' && !config.packageName?.trim()) || (config.platform === 'ios' && !config.bundleId?.trim())) {
+                  void window.studio.currentApp().then((fg) => {
+                    if (!fg.appId) return;
+                    setConfig((old) => (
+                      old.platform === 'android'
+                        ? { ...old, packageName: old.packageName || fg.appId || undefined, activity: old.activity || fg.activity || undefined }
+                        : { ...old, bundleId: old.bundleId || fg.appId || undefined }
+                    ));
+                  }).catch(() => undefined);
+                }
+              }
+            }}>{recording ? <CircleStop /> : <Radio />}{recording ? t('停止记录') : t('开始记录')}</button>
           </div>
         </div>
       </section>
@@ -1407,6 +1658,7 @@ export function App() {
         {replay && <div className={`replay-summary ${replay.status}`}>
           <span>{replay.status === 'running' ? t('回放中') : replay.status === 'failed' ? t('回放失败') : t('回放完成')}</span>
           <b>{passedCount} / {executedTotal}</b>
+          {replay.status !== 'running' && <button type="button" className="replay-export-btn" onClick={exportSingleReplayJson} title={t('导出本次回放的 JSON 测试报告')}><Download />{t('导出 JSON')}</button>}
           <em>{replay.status === 'running'
             ? `${replay.startIndex ? `${t('从第 {step} 步', { step: replay.startIndex + 1 })} · ` : ''}${activeActivity?.message ?? (runningIndex !== null && runningStep ? t('正在执行 {step}：{description}', { step: runningIndex + 1, description: runningStep.description }) : t('准备执行…'))}`
             : replay.status === 'failed' && failedResult ? t('第 {step} 步失败{retry}：{message}', { step: failedResult.index + 1, retry: failedResult.retried ? t('（重试 {count} 次）', { count: failedResult.retried }) : '', message: failedResult.message ?? t('未知错误') })
@@ -1531,6 +1783,7 @@ export function App() {
           <div className="inspector-head">
             <b>{localizeGeneratedText(locale, selectedStep.description)}</b>
             <div className="inspector-actions">
+              {selectedTarget && <button title={t('在控件定位与相对比例坐标之间切换')} onClick={toggleSelectedTargetMode} disabled={Boolean(busy)}><MousePointerClick />{selectedTarget.mode === 'coordinate' || !selectedTarget.locator ? t('切为控件') : t('切为坐标')}</button>}
               <button title={t('按记录坐标重新识别元素')} onClick={() => void reanalyzeSelected()} disabled={!session || !selectedTarget?.coordinate || Boolean(busy)}><Crosshair />{t('重识')}</button>
               <button title={t('编辑定位器')} onClick={() => selectedTarget && startEditLocator('step', selectedTarget)} disabled={!selectedTarget?.locator || Boolean(busy)}><Pencil />{t('编辑')}</button>
               <button title={t('关闭检查器')} onClick={() => setSelected(null)}><XCircle />{t('关闭')}</button>
@@ -1538,8 +1791,31 @@ export function App() {
             </div>
           </div>
           {editLocator?.mode === 'step' ? <LocatorEditor value={editLocator} onApply={applyLocatorEdit} onCancel={() => setEditLocator(null)} /> : selectedTarget ? <>
-            <KeyValue name={t('策略')} value={selectedTarget.locator?.strategy ?? t('相对坐标')} />
-            <KeyValue name={t('定位值')} value={selectedTarget.locator?.value ?? `${selectedTarget.coordinate?.xRatio}, ${selectedTarget.coordinate?.yRatio}`} copy={selectedTarget.locator?.value} />
+            <KeyValue name={t('定位模式')} value={selectedTarget.mode === 'coordinate' || !selectedTarget.locator ? t('相对坐标') : t('控件定位')} />
+            {selectedTarget.mode !== 'coordinate' && selectedTarget.locator && <>
+              <KeyValue name={t('策略')} value={selectedTarget.locator.strategy} />
+              <KeyValue name={t('定位值')} value={selectedTarget.locator.value} copy={selectedTarget.locator.value} />
+            </>}
+            {coordEdit ? (
+              <div className="coord-editor">
+                <div className="coord-editor-inputs">
+                  <label>X (%)<input type="number" min={0} max={100} step={0.1} value={coordEdit.xPct} onChange={(e) => setCoordEdit({ ...coordEdit, xPct: e.target.value })} /></label>
+                  <label>Y (%)<input type="number" min={0} max={100} step={0.1} value={coordEdit.yPct} onChange={(e) => setCoordEdit({ ...coordEdit, yPct: e.target.value })} /></label>
+                </div>
+                <div className="coord-editor-actions">
+                  <button type="button" className="primary" onClick={applyCoordinateEdit}>{t('应用坐标')}</button>
+                  <button type="button" onClick={() => setCoordEdit(null)}>{t('取消')}</button>
+                </div>
+              </div>
+            ) : (
+              <KeyValue
+                name={t('相对坐标')}
+                value={selectedTarget.coordinate
+                  ? `${(selectedTarget.coordinate.xRatio * 100).toFixed(2)}%, ${(selectedTarget.coordinate.yRatio * 100).toFixed(2)}%${session ? ` (≈ ${Math.round(selectedTarget.coordinate.xRatio * session.width)}, ${Math.round(selectedTarget.coordinate.yRatio * session.height)}px)` : ''}`
+                  : '—'}
+                onEdit={() => startEditCoordinate(selectedTarget)}
+              />
+            )}
             {labelEdit?.mode === 'step'
               ? <LabelEditor value={labelEdit.value} onChange={(value) => setLabelEdit({ mode: 'step', value })} onApply={applyLabelEdit} onCancel={() => setLabelEdit(null)} />
               : <KeyValue name={t('标签')} value={selectedTarget.label ?? '—'} copy={selectedTarget.label} onEdit={() => startEditLabel('step', selectedTarget)} />}
@@ -1555,8 +1831,10 @@ export function App() {
             <KeyValue name={t('方向')} value={t(directionName(selectedStep.direction))} />
             <KeyValue name={t('距离')} value={selectedSwipeDistance ? `${selectedSwipeDistance} px` : t('默认轨迹')} />
             <KeyValue name={t('时长')} value={formatDuration(selectedStep.duration)} />
-            {selectedStep.start && <KeyValue name={t('起点')} value={`${selectedStep.start.x}, ${selectedStep.start.y}`} />}
-            {selectedStep.end && <KeyValue name={t('终点')} value={`${selectedStep.end.x}, ${selectedStep.end.y}`} />}
+            {selectedStep.startRatio && <KeyValue name={t('起点比例')} value={`${(selectedStep.startRatio.xRatio * 100).toFixed(1)}%, ${(selectedStep.startRatio.yRatio * 100).toFixed(1)}%`} />}
+            {selectedStep.endRatio && <KeyValue name={t('终点比例')} value={`${(selectedStep.endRatio.xRatio * 100).toFixed(1)}%, ${(selectedStep.endRatio.yRatio * 100).toFixed(1)}%`} />}
+            {!selectedStep.startRatio && selectedStep.start && <KeyValue name={t('起点')} value={`${selectedStep.start.x}, ${selectedStep.start.y}`} />}
+            {!selectedStep.endRatio && selectedStep.end && <KeyValue name={t('终点')} value={`${selectedStep.end.x}, ${selectedStep.end.y}`} />}
           </>}
           {noteEdit
               ? <LabelEditor name={t('备注')} allowEmpty value={noteEdit.value} onChange={(value) => setNoteEdit({ value })} onApply={applyNoteEdit} onCancel={() => setNoteEdit(null)} />
@@ -1655,6 +1933,11 @@ export function App() {
       onClose={() => setSettingsOpen(false)}
     />}
     {multiOpen && <MultiWorkspace onClose={() => setMultiOpen(false)} onSessionReleased={() => {
+      setSession(null);
+      setInitialShot(null);
+      setStreamStatus('idle');
+    }} />}
+    {batchOpen && <BatchWorkspace initialDevices={devices} initialSystem={system} onClose={() => setBatchOpen(false)} onSessionReleased={() => {
       setSession(null);
       setInitialShot(null);
       setStreamStatus('idle');
@@ -2889,9 +3172,14 @@ function defaultSwipePoints(direction: SwipeStep['direction'], width: number, he
 }
 
 function swipeDistance(step: SwipeStep, session: SessionState | null): number {
-  const points = step.start && step.end
-    ? { start: step.start, end: step.end }
-    : session ? defaultSwipePoints(step.direction, session.width, session.height) : null;
+  const points = step.startRatio && step.endRatio && session
+    ? {
+      start: { x: Math.round(step.startRatio.xRatio * session.width), y: Math.round(step.startRatio.yRatio * session.height) },
+      end: { x: Math.round(step.endRatio.xRatio * session.width), y: Math.round(step.endRatio.yRatio * session.height) },
+    }
+    : step.start && step.end
+      ? { start: step.start, end: step.end }
+      : session ? defaultSwipePoints(step.direction, session.width, session.height) : null;
   return points ? Math.round(Math.hypot(points.end.x - points.start.x, points.end.y - points.start.y)) : 0;
 }
 function maskInput(value: string): string { return value.length > 18 ? `${value.slice(0, 15)}…` : value; }

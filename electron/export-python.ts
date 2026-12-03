@@ -232,10 +232,17 @@ def pinch(driver, step, element):
 def swipe(driver, step):
     size = driver.get_window_size()
     width, height = size["width"], size["height"]
+    start_ratio = step.get("startRatio")
+    end_ratio = step.get("endRatio")
     start = step.get("start")
     end = step.get("end")
     direction = step.get("direction") or "up"
-    if start and end:
+    if start_ratio and end_ratio:
+        x1 = int(width * start_ratio["xRatio"])
+        y1 = int(height * start_ratio["yRatio"])
+        x2 = int(width * end_ratio["xRatio"])
+        y2 = int(height * end_ratio["yRatio"])
+    elif start and end:
         x1, y1, x2, y2 = start["x"], start["y"], end["x"], end["y"]
     else:
         points = {
@@ -246,6 +253,22 @@ def swipe(driver, step):
         }
         x1, y1, x2, y2 = points[direction]
     driver.swipe(int(x1), int(y1), int(x2), int(y2), step.get("duration") or 520)
+
+
+def input_at_coordinate(driver, step):
+    coordinate = step.get("coordinate")
+    if not coordinate:
+        raise RuntimeError("输入步骤既没有定位器，也没有坐标")
+    size = driver.get_window_size()
+    tap_point(driver, int(size["width"] * coordinate["xRatio"]), int(size["height"] * coordinate["yRatio"]))
+    sleep_ms(250)
+    active = driver.switch_to.active_element
+    if step.get("clearFirst"):
+        try:
+            active.clear()
+        except Exception:
+            pass
+    active.send_keys(step.get("value") or "")
 
 
 def current_app(driver):
@@ -282,8 +305,9 @@ def main():
             for attempt in range(policy["retries"] + 1):
                 dispatched = False
                 try:
-                    element = wait_target(driver, step, policy) if step.get("locator") else None
-                    if not step.get("locator") and policy["settle"] and page_dirty:
+                    use_coordinate = step.get("mode") == "coordinate" or not step.get("locator")
+                    element = wait_target(driver, step, policy) if (step.get("locator") and not use_coordinate) else None
+                    if element is None and policy["settle"] and page_dirty:
                         if not page_stable(driver, policy, policy["settleTimeout"]):
                             print("页面持续变化，继续执行")
                         page_dirty = False
@@ -308,18 +332,19 @@ def main():
                         pinch(driver, step, element)
                         dispatched = True
                     elif action == "input":
-                        if element is None:
-                            raise RuntimeError("输入步骤必须包含控件定位器")
                         dispatched = True
-                        if step.get("clearFirst"):
-                            element.clear()
-                        element.send_keys(step.get("value") or "")
-                        if policy["verify"] and not step.get("secret"):
-                            password = (element.get_attribute("password") or "").lower()
-                            if password != "true":
-                                actual = element.text
-                                if actual is not None and actual != step.get("value"):
-                                    raise RuntimeError("输入校验失败：期望「%s」，实际「%s」" % (step.get("value"), actual))
+                        if element is not None:
+                            if step.get("clearFirst"):
+                                element.clear()
+                            element.send_keys(step.get("value") or "")
+                            if policy["verify"] and not step.get("secret"):
+                                password = (element.get_attribute("password") or "").lower()
+                                if password != "true":
+                                    actual = element.text
+                                    if actual is not None and actual != step.get("value"):
+                                        raise RuntimeError("输入校验失败：期望「%s」，实际「%s」" % (step.get("value"), actual))
+                        else:
+                            input_at_coordinate(driver, step)
                     elif action == "swipe":
                         swipe(driver, step)
                         dispatched = True

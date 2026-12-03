@@ -13,6 +13,8 @@ The README covers project positioning and quick start; these documents cover the
 - [YAML format](yaml.md) — actions, assertions, replay policy, and locator candidates
 - [Script export](export.md) — WebdriverIO JavaScript, Appium Python Client, and Appium Java Client
 - [Multi-device sync](multi-device.md) — one-device operation, multi-device execution, live views, and platform risks
+- [Batch YAML replay (ZH)](../batch-replay.md) — matrix/shard dispatch, natural filename order, unified initial page, headless mode, and report directory
+- [Third-party report API (ZH)](../third-party-report-api.md) — per-case JSON report schema, webhook delivery protocol, deduplication, and server integration examples
 - [Attach session and element tree](inspect-session.md) — existing Appium sessions, Session ID, element tree, and node-based locators
 - [AI test-case export](ai-export.md) — OpenAI-compatible configuration, CSV structure, and assertion rules
 

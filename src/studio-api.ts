@@ -1,4 +1,31 @@
-import type { AiConfig, AiExportResult, AiTestResult, AppInfo, AttachSessionRequest, Device, DoctorReport, ElementTreeResponse, InstallResult, LogReport, MultiAction, MultiActionResult, MultiDeviceSelection, MultiDeviceStatus, MultiSessionStatus, ProjectScript, SessionConfig, StudioApi, SystemInfo, Target } from './types';
+import type {
+  AiConfig,
+  AiExportResult,
+  AiTestResult,
+  AppInfo,
+  AttachSessionRequest,
+  BatchCaseExecutionRecord,
+  BatchStartRequest,
+  BatchStatus,
+  BatchSummaryReport,
+  Device,
+  DoctorReport,
+  ElementTreeResponse,
+  InstallResult,
+  LogReport,
+  MultiAction,
+  MultiActionResult,
+  MultiDeviceSelection,
+  MultiDeviceStatus,
+  MultiSessionStatus,
+  ProjectScript,
+  ReportWebhookConfig,
+  SessionConfig,
+  StudioApi,
+  SystemInfo,
+  Target,
+  WebhookTestResult,
+} from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, headers: { 'content-type': 'application/json', ...init?.headers } });
@@ -26,10 +53,55 @@ function selectYaml(): Promise<string | null> {
     input.click();
   });
 }
+function selectYamlFiles(): Promise<Array<{ fileName: string; content: string }>> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = '.yaml,.yml,application/yaml,text/yaml';
+    input.onchange = async () => {
+      const files = Array.from(input.files ?? []);
+      const loaded = await Promise.all(files.map(async (file) => ({ fileName: file.name, content: await file.text() })));
+      resolve(loaded);
+    };
+    input.click();
+  });
+}
+// 所有 SSE 监听共享同一条 EventSource 连接，避免占用过多 HTTP/1.1 并发连接导致业务 API 排队卡死。
+let sharedEventSource: EventSource | null = null;
+let sharedEventRefCount = 0;
+
+function acquireEventSource(): EventSource {
+  if (!sharedEventSource || sharedEventSource.readyState === EventSource.CLOSED) {
+    sharedEventSource = new EventSource('/api/events');
+  }
+  sharedEventRefCount += 1;
+  return sharedEventSource;
+}
+
+function releaseEventSource(): void {
+  sharedEventRefCount = Math.max(0, sharedEventRefCount - 1);
+  if (sharedEventRefCount === 0 && sharedEventSource) {
+    sharedEventSource.close();
+    sharedEventSource = null;
+  }
+}
+
 function subscribe<T>(eventName: string, callback: (value: T) => void): () => void {
-  const source = new EventSource('/api/events');
-  source.addEventListener(eventName, (event) => callback(JSON.parse((event as MessageEvent<string>).data)));
-  return () => source.close();
+  const source = acquireEventSource();
+  const listener = (event: Event) => {
+    try {
+      callback(JSON.parse((event as MessageEvent<string>).data));
+    } catch { /* 忽略非 JSON 事件载荷。 */ }
+  };
+  source.addEventListener(eventName, listener);
+  let closed = false;
+  return () => {
+    if (closed) return;
+    closed = true;
+    source.removeEventListener(eventName, listener);
+    releaseEventSource();
+  };
 }
 
 export const studioApi: StudioApi = {
@@ -43,10 +115,14 @@ export const studioApi: StudioApi = {
   closeSession: () => request('/api/session', { method: 'DELETE' }),
   releaseSession: () => post('/api/session/release'),
   releaseSessionBeacon: () => navigator.sendBeacon('/api/session/release'),
+  stopVideo: () => post('/api/session/video/stop'),
   screenshot: async () => (await request<{ screenshot: string }>('/api/session/screenshot')).screenshot,
   snapshot: () => request('/api/session/snapshot'),
+  currentApp: (deviceId?: string) => request<{ appId: string | null; activity?: string | null }>(
+    deviceId ? `/api/session/current-app?deviceId=${encodeURIComponent(deviceId)}` : '/api/session/current-app',
+  ),
   refreshSource: () => post('/api/session/source/refresh'),
-  tap: (x, y, record = false) => post('/api/session/tap', { x, y, record }),
+  tap: (x, y, record = false, recordMode) => post('/api/session/tap', { x, y, record, recordMode }),
   setRecording: (recording) => post('/api/record/state', { recording }),
   inspect: (x, y) => post('/api/session/inspect', { x, y }),
   input: (target: Target, value, clearFirst) => post('/api/session/input', { target, value, clearFirst }),
@@ -60,6 +136,15 @@ export const studioApi: StudioApi = {
   typingSnapshot: () => request('/api/session/focus'),
   saveYaml: async (script: ProjectScript) => download(await post('/api/script/yaml', script), 'app-steps.yaml', 'application/yaml'),
   openYaml: async () => { const content = await selectYaml(); return content ? post('/api/script/parse', { content }) : null; },
+  openYamlBatch: async () => {
+    const files = await selectYamlFiles();
+    const parsed: Array<{ fileName: string; script: ProjectScript }> = [];
+    for (const file of files) {
+      const script = await post<ProjectScript>('/api/script/parse', { content: file.content });
+      parsed.push({ fileName: file.fileName, script });
+    }
+    return parsed;
+  },
   exportJavaScript: async (script: ProjectScript) => download(await post('/api/script/javascript', script), 'app-steps.js', 'text/javascript'),
   exportPython: async (script: ProjectScript) => download(await post('/api/script/python', script), 'app-steps.py', 'text/x-python'),
   exportJava: async (script: ProjectScript) => download(await post('/api/script/java', script), 'AppSteps.java', 'text/x-java'),
@@ -77,10 +162,22 @@ export const studioApi: StudioApi = {
   multiSetDevice: (deviceId, patch) => post<MultiDeviceStatus[]>('/api/multi/device', { deviceId, ...patch }),
   multiAction: (action: MultiAction) => post<MultiActionResult[]>('/api/multi/action', action),
   multiScreenshot: async (deviceId) => (await request<{ screenshot: string }>(`/api/multi/screenshot?deviceId=${encodeURIComponent(deviceId)}`)).screenshot,
+  batchStart: (input: BatchStartRequest) => post<BatchStatus>('/api/batch/start', input),
+  batchStatus: () => request<BatchStatus>('/api/batch/status'),
+  batchStop: () => post<BatchStatus>('/api/batch/stop'),
+  batchScreenshot: async (deviceId) => (await request<{ screenshot: string }>(`/api/batch/screenshot?deviceId=${encodeURIComponent(deviceId)}`)).screenshot,
+  batchSetLive: (deviceId, live) => post<BatchStatus>('/api/batch/live', { deviceId, live }),
+  batchRetryPush: (executionId) => post<BatchStatus>('/api/batch/retry-push', { executionId }),
+  batchTestWebhook: (webhook: ReportWebhookConfig) => post<WebhookTestResult>('/api/batch/test-webhook', { webhook }),
+  batchSummaryReport: () => request<BatchSummaryReport | null>('/api/batch/summary'),
+  batchOpenReportDir: (dir) => post<{ ok: boolean; path: string }>('/api/batch/open-report-dir', { dir }),
+  batchPickReportDir: (defaultDir) => post<{ cancelled: boolean; path?: string }>('/api/batch/pick-report-dir', { defaultDir }),
   logs: (limit = 500) => request<LogReport>(`/api/logs?limit=${limit}`),
   replay: (script: ProjectScript, startIndex = 0) => post('/api/script/replay', { script, startIndex }),
   onReplayProgress: (callback) => subscribe('replay-progress', callback),
   onReplayActivity: (callback) => subscribe('replay-activity', callback),
+  onBatchUpdate: (callback) => subscribe<BatchStatus>('batch-update', callback),
+  onBatchCaseFinished: (callback) => subscribe<BatchCaseExecutionRecord>('batch-case-finished', callback),
   onServerLog: (callback) => subscribe<{ line: string }>('server-log', (value) => callback(value.line)),
   onDevices: (callback) => subscribe<{ devices: Device[] }>('devices', (value) => callback(value.devices)),
 };

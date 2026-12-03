@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chooseSigning, parseIdentities, parseProfile, scoreCandidate } from '../server/ios-signing.js';
+import { chooseSigning, createIosSessionWithAutoWda, parseIdentities, parseInstalledWdaBundleId, parseProfile, scoreCandidate } from '../server/ios-signing.js';
 
 const profileXml = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -59,4 +59,66 @@ test('过期 profile 不会压过有有效证书但需要自动注册的团队',
 
 test('没有签名身份时不自动选择', () => {
   assert.equal(chooseSigning([], [], 'device-1', 'com.demo.app'), null);
+});
+
+test('兼容解析 iPhone Developer 证书并解析已预装 WDA 包名', () => {
+  const identities = parseIdentities(`  1) EC38F0ECE6DA2A132FE94205478C191132F7BB0F "iPhone Developer: Legacy User (TEAM999999)"`);
+  assert.equal(identities.length, 1);
+  assert.equal(identities[0].signingId, 'iPhone Developer');
+  assert.equal(
+    parseInstalledWdaBundleId('com.apple.mobilesafari\ncom.echobench.9m49ulvkp2.WebDriverAgentRunner.xctrunner - WDA\n'),
+    'com.echobench.9m49ulvkp2.WebDriverAgentRunner',
+  );
+  assert.equal(parseInstalledWdaBundleId('com.apple.mobilesafari'), null);
+});
+
+test('iOS 连接自适应：模拟器免签名、真机预装 WDA 优先直连、失效自动回退重签安装', async () => {
+  const calls: Array<{ usePreinstalledWDA?: boolean; xcodeOrgId?: string; wdaBundleId?: string }> = [];
+  const fakeSession = { sessionId: 's1', width: 390, height: 844, platform: 'ios' as const };
+
+  // 1. 模拟器免签名
+  await createIosSessionWithAutoWda(
+    { platform: 'ios', deviceId: 'sim-1' },
+    async (cfg) => { calls.push({ usePreinstalledWDA: cfg.usePreinstalledWDA, xcodeOrgId: cfg.xcodeOrgId, wdaBundleId: cfg.wdaBundleId }); return fakeSession; },
+    { isSimulator: async () => true, detectInstalledWda: async () => 'should-not-use', detectSigning: async () => null },
+  );
+  assert.deepEqual(calls[0], { usePreinstalledWDA: false, xcodeOrgId: undefined, wdaBundleId: undefined });
+
+  // 2. 真机已装 WDA 且有效（换无证书新电脑直接秒连）
+  calls.length = 0;
+  await createIosSessionWithAutoWda(
+    { platform: 'ios', deviceId: 'real-1' },
+    async (cfg) => { calls.push({ usePreinstalledWDA: cfg.usePreinstalledWDA, xcodeOrgId: cfg.xcodeOrgId, wdaBundleId: cfg.wdaBundleId }); return fakeSession; },
+    { isSimulator: async () => false, detectInstalledWda: async () => 'com.demo.WebDriverAgentRunner', detectSigning: async () => null },
+  );
+  assert.deepEqual(calls, [{ usePreinstalledWDA: true, xcodeOrgId: undefined, wdaBundleId: 'com.demo.WebDriverAgentRunner' }]);
+
+  // 3. 真机预装 WDA 过期失败 -> 自动回退到本机证书重签安装
+  calls.length = 0;
+  let attempt = 0;
+  await createIosSessionWithAutoWda(
+    { platform: 'ios', deviceId: 'real-2' },
+    async (cfg) => {
+      calls.push({ usePreinstalledWDA: cfg.usePreinstalledWDA, xcodeOrgId: cfg.xcodeOrgId, wdaBundleId: cfg.wdaBundleId });
+      attempt += 1;
+      if (attempt === 1) throw new Error('WDA signature expired');
+      return fakeSession;
+    },
+    {
+      isSimulator: async () => false,
+      detectInstalledWda: async () => 'com.old.WebDriverAgentRunner',
+      detectSigning: async () => ({
+        teamId: 'TEAM123456',
+        signingId: 'Apple Development',
+        wdaBundleId: 'com.echobench.team123456.WebDriverAgentRunner',
+        allowProvisioning: true,
+        candidate: { teamId: 'TEAM123456', identity: 'Dev', score: 150, reason: 'ok' },
+      }),
+    },
+  );
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].usePreinstalledWDA, true);
+  assert.equal(calls[1].usePreinstalledWDA, false);
+  assert.equal(calls[1].xcodeOrgId, 'TEAM123456');
+  assert.equal(calls[1].wdaBundleId, 'com.echobench.team123456.WebDriverAgentRunner');
 });

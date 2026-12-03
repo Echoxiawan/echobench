@@ -16,10 +16,15 @@ Android 设备不在这里时，工作台也无法发现。真机检查 USB 线�
 
 1. **设备处于 Offline**：`xcrun xctrace list devices` 中位于 `== Devices Offline ==` 的设备不能连接。本工具会在设备下拉框中把这些设备标记为 `offline` 并禁用。请解锁手机、点“信任此电脑”、重新插拔 USB；必要时重启设备。
 2. **选择的是模拟器但未启动**：先在 Xcode 的 Simulator 中启动，或在 `xcrun simctl` 中启动后再连接。
-3. **真机 WDA 签名未配置**：iOS 真机需要 Xcode 中有效的开发团队、provisioning profile 和唯一 Bundle ID，并先在 Xcode 中运行一次 WebDriverAgentRunner。设备面板提供：
+3. **真机 WDA 自适应连接与签名**：EchoBench 已内置跨电脑自适应连接逻辑（无论目标机是否已安装 WDA）：
+   - **模拟器**：自动免签名连接；
+   - **真机已装有效 WDA**：优先通过 `usePreinstalledWDA` 免签名直接拉起，无需本机重新编译；
+   - **真机未装 WDA 或签名已失效**：自动回退到本机 Xcode 签名安装流程，自动扫描本机可用的 `Apple Development` / `iPhone Developer` 证书与描述文件，按「设备已包含 + App ID 匹配 + profile 有效」打分选出最佳团队，并按 `teamId` 自动生成隔离的默认 WDA Bundle ID 与开启 `allowProvisioningUpdates` / `allowProvisioningDeviceRegistration`。
+   
+   如需手动覆盖，设备面板仍提供：
    - **XCODE TEAM ID**：Apple Developer Team ID；留空时自动选择可用签名团队；
-   - **签名身份**：默认 `Apple Development`；
-   - **WDA BUNDLE ID**：例如 `com.example.WebDriverAgentRunner`，不要与主 App 冲突；留空时基于 BUNDLE ID 自动生成；
+   - **签名身份**：默认 `Apple Development`（无可用时自动兼容 `iPhone Developer`）；
+   - **WDA BUNDLE ID**：例如 `com.example.WebDriverAgentRunner`，不要与主 App 冲突；留空时按团队 ID 自动隔离生成；
    - **自动注册设备/签名**：允许 Xcode 自动注册设备并更新 profile；自动选择团队时会默认开启。
 
    典型错误：
@@ -60,7 +65,7 @@ Tunnel registry port not found. Please run the tunnel creation script first.
 
 **隧道创建需要 USB 连接。** 纯 Wi-Fi/局域网连接的设备即使显示在线，也可能无法建立 Appium 需要的 RemoteXPC 隧道；`devicectl` 通常会显示 `transportType: localNetwork` 和 `tunnelState: disconnected`。
 
-EchoBench 会自动读取设备版本并优先使用 devicectl 发现设备，但隧道仍需要单独启动：
+EchoBench 会自动读取设备系统版本并交给 XCUITest 按版本自动选择通道（iOS 15/16 走 USB `usbmuxd`，iOS 17/18+ 走 RemoteXPC / `devicectl`），但 iOS 17/18+ 真机的隧道仍需要单独启动：
 
 1. 用 USB 连接 iPhone，解锁并选择“信任此电脑”，开启 Developer Mode。
 2. 新开一个终端，在项目目录执行（必须使用 `sudo`）：

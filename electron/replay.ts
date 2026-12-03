@@ -29,6 +29,7 @@ export interface ReplayAdapter {
   elementAttribute(elementId: string, name: string): Promise<string>;
   click(elementId: string): Promise<void>;
   tapAt(x: number, y: number): Promise<void>;
+  inputAt?: (x: number, y: number, text: string, clearFirst: boolean) => Promise<void>;
   setValue(elementId: string, text: string, clearFirst: boolean): Promise<void>;
   doubleTap(target: Target): Promise<void>;
   longPress(target: Target, duration: number): Promise<void>;
@@ -39,6 +40,10 @@ export interface ReplayAdapter {
   currentApp(): Promise<string | null>;
 }
 
+export interface RunReplayOptions {
+  signal?: AbortSignal;
+}
+
 class StepFailure extends Error {
   constructor(message: string, readonly attempts: number, readonly waited: number, readonly duration: number) {
     super(message);
@@ -46,19 +51,21 @@ class StepFailure extends Error {
   }
 }
 
-export async function runReplay(adapter: ReplayAdapter, script: ProjectScript, emit: Emit, startIndex = 0): Promise<ReplayReport> {
+export async function runReplay(adapter: ReplayAdapter, script: ProjectScript, emit: Emit, startIndex = 0, options: RunReplayOptions = {}): Promise<ReplayReport> {
   const startedAt = Date.now();
   const settings: ReplaySettings = { ...defaultReplaySettings, ...script.replay };
   const total = script.steps.length;
   const begin = total === 0 ? 0 : Math.max(0, Math.min(startIndex, total - 1));
   const results: ReplayStepResult[] = script.steps.map((step, index) => ({ index, action: step.action, description: step.description, status: 'skipped' }));
   const context = { pageDirty: false };
+  const signal = options.signal;
   const progress = (index: number, step: Step, status: ReplayProgress['status'], extra: Partial<ReplayProgress> = {}) => {
     emitProgress(emit, index, total, step, status, { ...extra, startIndex: begin });
   };
 
   const expectedApp = script.capabilities.appPackage || script.capabilities.bundleId;
   if (settings.requireApp && expectedApp && script.steps.length > 0) {
+    ensureNotAborted(signal);
     const current = await adapter.currentApp().catch(() => null);
     if (current && current !== expectedApp) {
       const first = script.steps[begin];
@@ -72,9 +79,14 @@ export async function runReplay(adapter: ReplayAdapter, script: ProjectScript, e
 
   for (let index = begin; index < total; index++) {
     const step = script.steps[index];
+    if (signal?.aborted) {
+      results[index] = { index, action: step.action, description: step.description, status: 'failed', duration: 0, message: '回放已中止', attempts: 0, retried: 0, waited: 0 };
+      progress(index, step, 'failed', { duration: 0, message: '回放已中止', attempts: 0, retried: 0, waited: 0 });
+      break;
+    }
     progress(index, step, 'running');
     try {
-      const result = await runStep(adapter, step, index, settings, context, emit);
+      const result = await runStep(adapter, step, index, settings, context, emit, signal);
       results[index] = result;
       progress(index, step, 'passed', { duration: result.duration, attempts: result.attempts, retried: result.retried, waited: result.waited });
     } catch (cause) {
@@ -91,7 +103,7 @@ export async function runReplay(adapter: ReplayAdapter, script: ProjectScript, e
         waited: failure.waited,
       };
       progress(index, step, 'failed', { duration: failure.duration, message: failure.message, attempts: failure.attempts, retried: results[index].retried, waited: failure.waited });
-      if (settings.stopOnFailure) break;
+      if (settings.stopOnFailure || signal?.aborted) break;
     }
   }
 
@@ -106,7 +118,7 @@ export async function runReplay(adapter: ReplayAdapter, script: ProjectScript, e
   };
 }
 
-async function runStep(adapter: ReplayAdapter, step: Step, index: number, settings: ReplaySettings, context: { pageDirty: boolean }, emit: Emit): Promise<ReplayStepResult> {
+async function runStep(adapter: ReplayAdapter, step: Step, index: number, settings: ReplaySettings, context: { pageDirty: boolean }, emit: Emit, signal?: AbortSignal): Promise<ReplayStepResult> {
   const policy = resolvePolicy(settings, step);
   const startedAt = Date.now();
   let attempts = 0;
@@ -115,7 +127,7 @@ async function runStep(adapter: ReplayAdapter, step: Step, index: number, settin
   if (step.action === 'wait') {
     emitActivity(emit, index, 'waiting', describeWait(step), 1, 1, startedAt);
     try {
-      await waitForCondition(adapter, step, policy, (text) => emitActivity(emit, index, 'waiting', text, 1, 1, startedAt));
+      await waitForCondition(adapter, step, policy, (text) => emitActivity(emit, index, 'waiting', text, 1, 1, startedAt), signal);
     } catch (cause) {
       const duration = Date.now() - startedAt;
       throw new StepFailure(message(cause), 1, duration, duration);
@@ -127,19 +139,21 @@ async function runStep(adapter: ReplayAdapter, step: Step, index: number, settin
   let lastError = '未知错误';
   const stepDeadline = startedAt + policy.timeout;
   for (let attempt = 1; attempt <= policy.retries + 1; attempt++) {
+    ensureNotAborted(signal);
     attempts = attempt;
     let phase: 'ready' | 'action' | 'verify' = 'ready';
     try {
       const prepareStarted = Date.now();
       let prepared: Prepared;
       try {
-        prepared = await prepare(adapter, step, policy, context, index, attempt, policy.retries + 1, startedAt, stepDeadline, emit);
+        prepared = await prepare(adapter, step, policy, context, index, attempt, policy.retries + 1, startedAt, stepDeadline, emit, signal);
       } catch (cause) {
         waited += Date.now() - prepareStarted;
         throw cause;
       }
       waited += Date.now() - prepareStarted;
 
+      ensureNotAborted(signal);
       phase = 'action';
       emitActivity(emit, index, 'acting', actionMessage(step), attempt, policy.retries + 1, startedAt);
       await executeAction(adapter, step, prepared, context);
@@ -154,35 +168,36 @@ async function runStep(adapter: ReplayAdapter, step: Step, index: number, settin
       return { index, action: step.action, description: step.description, status: 'passed', duration, attempts, retried: attempts - 1, waited };
     } catch (cause) {
       lastError = message(cause);
+      if (signal?.aborted) throw new StepFailure('回放已中止', attempts, waited, Date.now() - startedAt);
       const remaining = stepDeadline - Date.now();
       if (attempt > policy.retries || remaining <= 0 || !isRetryable(phase, step, cause)) {
         throw new StepFailure(lastError, attempts, waited, Date.now() - startedAt);
       }
       emitActivity(emit, index, 'retrying', `第 ${attempt + 1} 次尝试：${lastError}`, attempt + 1, policy.retries + 1, startedAt);
-      await delay(Math.min(policy.retryDelay * Math.min(attempt, 3), remaining));
+      await delay(Math.min(policy.retryDelay * Math.min(attempt, 3), remaining), signal);
       context.pageDirty = true;
     }
   }
   throw new StepFailure(lastError, attempts, waited, Date.now() - startedAt);
 }
 
-async function prepare(adapter: ReplayAdapter, step: Step, policy: Required<StepPolicy>, context: { pageDirty: boolean }, index: number, attempt: number, attempts: number, startedAt: number, deadline: number, emit: Emit): Promise<Prepared> {
-  if ('target' in step && step.target?.locator) {
+async function prepare(adapter: ReplayAdapter, step: Step, policy: Required<StepPolicy>, context: { pageDirty: boolean }, index: number, attempt: number, attempts: number, startedAt: number, deadline: number, emit: Emit, signal?: AbortSignal): Promise<Prepared> {
+  if ('target' in step && step.target?.locator && step.target.mode !== 'coordinate') {
     emitActivity(emit, index, 'waiting', `等待控件就绪：${targetLabel(step.target)}`, attempt, attempts, startedAt);
-    const elementId = await waitForTarget(adapter, step, policy, deadline, (text) => emitActivity(emit, index, 'waiting', text, attempt, attempts, startedAt));
+    const elementId = await waitForTarget(adapter, step, policy, deadline, (text) => emitActivity(emit, index, 'waiting', text, attempt, attempts, startedAt), signal);
     return { elementId };
   }
   if (!policy.settle || !context.pageDirty) return {};
 
   emitActivity(emit, index, 'waiting', '等待页面稳定…', attempt, attempts, startedAt);
   const remaining = Math.max(200, deadline - Date.now());
-  const stable = await pageStable(adapter, Math.min(policy.settleTimeout, remaining), policy.pollInterval).catch(() => true);
+  const stable = await pageStable(adapter, Math.min(policy.settleTimeout, remaining), policy.pollInterval, signal).catch(() => true);
   context.pageDirty = false;
   if (!stable) emitActivity(emit, index, 'waiting', '页面持续变化，继续执行', attempt, attempts, startedAt);
   return {};
 }
 
-async function waitForTarget(adapter: ReplayAdapter, step: Step, policy: Required<StepPolicy>, deadline: number, notify: (text: string) => void): Promise<string | undefined> {
+async function waitForTarget(adapter: ReplayAdapter, step: Step, policy: Required<StepPolicy>, deadline: number, notify: (text: string) => void, signal?: AbortSignal): Promise<string | undefined> {
   const target = 'target' in step ? step.target : undefined;
   const locator = target?.locator;
   if (!locator) return undefined;
@@ -193,7 +208,9 @@ async function waitForTarget(adapter: ReplayAdapter, step: Step, policy: Require
   let lastError = '控件未出现';
   let lastNotice = '';
   while (Date.now() < locatorDeadline) {
+    ensureNotAborted(signal);
     for (let index = 0; index < locators.length; index++) {
+      ensureNotAborted(signal);
       const current = locators[index];
       try {
         if (!policy.locatorFallback) {
@@ -231,13 +248,17 @@ async function waitForTarget(adapter: ReplayAdapter, step: Step, policy: Require
     }
     const remaining = locatorDeadline - Date.now();
     if (remaining <= 0) break;
-    await delay(Math.min(policy.pollInterval, remaining));
+    await delay(Math.min(policy.pollInterval, remaining), signal);
   }
   if (step.action === 'tap' && target?.coordinate && policy.coordinateFallback) {
     notify('定位器未就绪，使用坐标兜底');
     return undefined;
   }
   throw new Error(`等待控件就绪超时（${policy.timeout}ms）：${locator.value}；已尝试 ${locators.length} 个定位器；${lastError}`);
+}
+
+function effectiveTarget(target: Target): Target {
+  return target.mode === 'coordinate' ? { ...target, locator: undefined } : target;
 }
 
 async function executeAction(adapter: ReplayAdapter, step: Step, prepared: Prepared, context: { pageDirty: boolean }): Promise<void> {
@@ -249,14 +270,25 @@ async function executeAction(adapter: ReplayAdapter, step: Step, prepared: Prepa
       await adapter.tapAt(Math.round(step.target.coordinate.xRatio * session.width), Math.round(step.target.coordinate.yRatio * session.height));
     }
   } else if (step.action === 'doubleTap') {
-    await adapter.doubleTap(step.target);
+    await adapter.doubleTap(effectiveTarget(step.target));
   } else if (step.action === 'longPress') {
-    await adapter.longPress(step.target, step.duration);
+    await adapter.longPress(effectiveTarget(step.target), step.duration);
   } else if (step.action === 'pinch') {
-    await adapter.pinch(step.target, step.direction, step.scale, step.duration);
+    await adapter.pinch(step.target ? effectiveTarget(step.target) : undefined, step.direction, step.scale, step.duration);
   } else if (step.action === 'input') {
-    if (!prepared.elementId) throw new Error('输入步骤必须包含控件定位器');
-    await adapter.setValue(prepared.elementId, step.value, step.clearFirst);
+    if (prepared.elementId) {
+      await adapter.setValue(prepared.elementId, step.value, step.clearFirst);
+    } else if (step.target.coordinate && adapter.inputAt) {
+      const session = adapter.session();
+      await adapter.inputAt(
+        Math.round(step.target.coordinate.xRatio * session.width),
+        Math.round(step.target.coordinate.yRatio * session.height),
+        step.value,
+        step.clearFirst,
+      );
+    } else {
+      throw new Error('输入步骤既没有控件定位器，也没有可用相对坐标');
+    }
   } else if (step.action === 'swipe') {
     await adapter.swipe(step);
   } else if (step.action === 'back') {
@@ -271,10 +303,10 @@ async function verifyInput(adapter: ReplayAdapter, step: Extract<Step, { action:
   if (value.text !== step.value) throw new Error(`输入校验失败：期望「${truncate(step.value)}」，实际「${truncate(value.text)}」`);
 }
 
-async function waitForCondition(adapter: ReplayAdapter, step: Extract<Step, { action: 'wait' }>, policy: Required<StepPolicy>, notify: (text: string) => void): Promise<void> {
+async function waitForCondition(adapter: ReplayAdapter, step: Extract<Step, { action: 'wait' }>, policy: Required<StepPolicy>, notify: (text: string) => void, signal?: AbortSignal): Promise<void> {
   const timeout = step.timeout;
   if ((step.condition ?? 'exists') === 'stable') {
-    const stable = await pageStable(adapter, timeout, policy.pollInterval).catch(() => false);
+    const stable = await pageStable(adapter, timeout, policy.pollInterval, signal).catch(() => false);
     if (!stable) throw new Error(`页面持续变化，等待稳定超时（${timeout}ms）`);
     return;
   }
@@ -286,6 +318,7 @@ async function waitForCondition(adapter: ReplayAdapter, step: Extract<Step, { ac
   let lastError = '控件未出现';
   let lastNotice = '';
   while (Date.now() < deadline) {
+    ensureNotAborted(signal);
     try {
       const found = await findUniqueElement(adapter, step.target, policy.locatorFallback);
       if (condition === 'hidden') {
@@ -339,7 +372,7 @@ async function waitForCondition(adapter: ReplayAdapter, step: Extract<Step, { ac
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
-    await delay(Math.min(policy.pollInterval, remaining));
+    await delay(Math.min(policy.pollInterval, remaining), signal);
   }
   throw new Error(`等待条件超时（${timeout}ms）：${lastError}`);
 }
@@ -377,13 +410,13 @@ async function readChecked(adapter: ReplayAdapter, elementId: string): Promise<b
   return null;
 }
 
-async function pageStable(adapter: ReplayAdapter, timeout: number, interval: number): Promise<boolean> {
+async function pageStable(adapter: ReplayAdapter, timeout: number, interval: number, signal?: AbortSignal): Promise<boolean> {
   const deadline = Date.now() + timeout;
   const stableFor = Math.min(500, Math.max(150, Math.floor(timeout / 3)));
   let previous = await adapter.pageSource();
   let previousAt = Date.now();
   while (Date.now() < deadline) {
-    await delay(Math.min(interval, Math.max(50, deadline - Date.now())));
+    await delay(Math.min(interval, Math.max(50, deadline - Date.now())), signal);
     let current: string;
     try { current = await adapter.pageSource(); } catch { return false; }
     if (current === previous) {
@@ -469,4 +502,21 @@ function targetLabel(target: Target | undefined): string { return target?.label 
 function matchLabel(match: TextMatch): string { return ({ equals: '等于', contains: '包含', regex: '匹配' })[match]; }
 function truncate(value: string, max = 40): string { return value.length > max ? `${value.slice(0, max)}…` : value; }
 function message(cause: unknown): string { return cause instanceof Error ? cause.message : String(cause); }
-function delay(ms: number): Promise<void> { return new Promise((resolve) => setTimeout(resolve, ms)); }
+function ensureNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('回放已中止');
+}
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+  if (signal.aborted) return Promise.reject(new Error('回放已中止'));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('回放已中止'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}

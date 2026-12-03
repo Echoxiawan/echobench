@@ -33,7 +33,9 @@ echobench/
 │   └── export-java.ts     # Appium Java Client 导出
 ├── server/
 │   ├── index.ts           # HTTP/SSE、设备发现、ADB 控制、进程生命周期
-│   ├── devices.ts         # adb / xctrace 设备状态解析
+│   ├── batch-replay.ts    # 批量 YAML 回放调度（matrix/shard）、自然排序、单条原子落盘与异步 Webhook 上报
+│   ├── ios-signing.ts     # iOS 模拟器/真机自适应 WDA 连接（预装优先 + 自动匹配本机证书与描述文件重签）
+│   ├── devices.ts         # adb / xctrace / simctl 设备状态解析
 │   ├── doctor.ts          # 环境体检
 │   ├── system.ts          # 操作系统能力与包管理器识别
 │   ├── setup.ts           # 依赖安装计划与执行
@@ -44,11 +46,13 @@ echobench/
 │   └── video-stream.ts    # 按设备管理的 scrcpy H.264 / WDA MJPEG
 ├── src/
 │   ├── App.tsx            # 录制工作台、多端同步工作区和视频解码
+│   ├── BatchWorkspace.tsx # 批量回放工作台、设备并行看板与按需实时流
+│   ├── batch-config.ts    # 批量回放配置持久化（不含用例队列）
 │   ├── ai-config.ts       # 浏览器本地 AI 配置
 │   ├── setup-plan.ts      # 启动自动安装策略
 │   ├── draft.ts           # 最近一次录制草稿的本地缓存与校验
 │   ├── layout.ts          # 步骤/检查器列宽记忆与窄屏压缩
-│   ├── studio-api.ts      # 浏览器端 API/SSE 封装
+│   ├── studio-api.ts      # 浏览器端 API 与全局单例 SSE 封装
 │   ├── styles.css         # 页面样式
 │   └── types.ts           # 前后端共享类型
 ├── test/                  # node:test 用例

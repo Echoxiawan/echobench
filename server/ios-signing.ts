@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +14,7 @@ export interface SigningIdentity {
   hash: string;
   name: string;
   teamId: string;
+  signingId?: string;
 }
 
 export interface ProfileSummary {
@@ -52,10 +54,12 @@ let cache: Cache | null = null;
 export function parseIdentities(stdout: string): SigningIdentity[] {
   const identities: SigningIdentity[] = [];
   for (const line of stdout.split(/\r?\n/)) {
-    const match = line.match(/^\s*\d+\)\s+([0-9A-F]{40})\s+"Apple Development: (.*?) \(([A-Z0-9]{10})\)"/);
+    const match = line.match(/^\s*\d+\)\s+([0-9A-F]{40})\s+"(Apple Development|iPhone Developer): (.*?) \(([A-Z0-9]{10})\)"/);
     if (!match) continue;
     // 括号里的值是证书个人标识，不一定等于团队 ID；readIdentities 会用证书 OU 覆盖。
-    identities.push({ hash: match[1], name: match[2].trim(), teamId: match[3] });
+    const base: SigningIdentity = { hash: match[1], name: match[3].trim(), teamId: match[4] };
+    if (match[2] !== 'Apple Development') base.signingId = match[2];
+    identities.push(base);
   }
   return identities;
 }
@@ -188,10 +192,11 @@ export function chooseSigning(identities: SigningIdentity[], profiles: ProfileSu
   candidates.sort((left, right) => right.score - left.score || left.teamId.localeCompare(right.teamId));
   const winner = candidates[0];
   if (!winner) return null;
+  const matchedIdentity = identities.find((id) => id.teamId === winner.teamId && id.name === winner.identity);
   return {
     teamId: winner.teamId,
-    signingId: 'Apple Development',
-    wdaBundleId: deriveWdaBundleId(bundleId),
+    signingId: matchedIdentity?.signingId ?? 'Apple Development',
+    wdaBundleId: deriveWdaBundleId(bundleId, winner.teamId),
     allowProvisioning: true,
     candidate: winner,
   };
@@ -201,6 +206,44 @@ export async function detectIosSigning(deviceId: string, bundleId?: string): Pro
   if (process.platform !== 'darwin') return null;
   const data = await loadSigningData();
   return chooseSigning(data.identities, data.profiles, deviceId, bundleId);
+}
+
+/** 扫描真机上是否已预装 WebDriverAgentRunner，返回去掉 .xctrunner 后缀的 WDA Bundle ID。 */
+export function parseInstalledWdaBundleId(raw: string): string | null {
+  const matches = [...raw.matchAll(/([A-Za-z0-9_.-]*WebDriverAgentRunner(?:\.xctrunner)?)/gi)]
+    .map((m) => m[1].replace(/\.xctrunner$/i, '').trim())
+    .filter((id) => id.includes('.'));
+  if (matches.length === 0) return null;
+  // 优先选用 EchoBench/自定义包名，其次兜底 facebook 官方默认包名。
+  const preferred = matches.find((id) => !/^com\.facebook\./i.test(id));
+  return preferred ?? matches[0];
+}
+
+export async function detectInstalledWda(udid: string): Promise<string | null> {
+  if (process.platform !== 'darwin' || !udid) return null;
+  // 1. 优先尝试 ideviceinstaller（兼容 iOS 15/16/17/18 USB 真机）
+  try {
+    const { stdout } = await exec('ideviceinstaller', ['-u', udid, '-l'], { timeout: 6000, maxBuffer: 4 * 1024 * 1024 });
+    const found = parseInstalledWdaBundleId(String(stdout));
+    if (found) return found;
+  } catch { /* 未安装 ideviceinstaller 时继续走 devicectl。 */ }
+  // 2. 尝试 Xcode devicectl（兼容 iOS 17+ 真机）
+  try {
+    const { stdout } = await exec('xcrun', ['devicectl', 'device', 'info', 'apps', '--device', udid, '--json-output', '-'], { timeout: 8000, maxBuffer: 8 * 1024 * 1024 });
+    const found = parseInstalledWdaBundleId(String(stdout));
+    if (found) return found;
+  } catch { /* devicectl 不可用或设备版本低于 iOS 17 时忽略。 */ }
+  return null;
+}
+
+/** 自动发现完整 Xcode Developer 目录，防止新电脑 xcode-select 指向 CommandLineTools 导致 xcodebuild 失败。 */
+export function resolveXcodeDeveloperDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (process.platform !== 'darwin') return undefined;
+  const current = env.DEVELOPER_DIR?.trim();
+  if (current && existsSync(join(current, 'usr', 'bin', 'xcodebuild'))) return current;
+  const standard = '/Applications/Xcode.app/Contents/Developer';
+  if (existsSync(join(standard, 'usr', 'bin', 'xcodebuild'))) return standard;
+  return undefined;
 }
 
 async function loadSigningData(): Promise<{ identities: SigningIdentity[]; profiles: ProfileSummary[] }> {
@@ -233,7 +276,94 @@ async function readProfiles(): Promise<ProfileSummary[]> {
   return profiles;
 }
 
-function deriveWdaBundleId(bundleId?: string): string {
-  const base = (bundleId ?? 'com.appstep').replace(/[^A-Za-z0-9.-]/g, '');
-  return `${base || 'com.appstep'}.WebDriverAgentRunner`;
+import { isIosSimulator } from './devices.js';
+import type { SessionConfig, SessionState } from '../src/types.js';
+
+export interface AutoIosWdaDeps {
+  isSimulator?: (udid: string) => Promise<boolean>;
+  detectInstalledWda?: (udid: string) => Promise<string | null>;
+  detectSigning?: (udid: string, bundleId?: string) => Promise<SigningSelection | null>;
+  log?: (level: 'info' | 'warn', message: string, detail?: unknown) => void;
+}
+
+/**
+ * 统一的 iOS 连接自适应策略（同时覆盖单设备、多端同步与批量回放）：
+ * 1. 模拟器：免真机签名直接建立会话；
+ * 2. 真机已预装 WDA：优先 usePreinstalledWDA 直接拉起（换新电脑无 Apple ID 也能连）；
+ * 3. 真机未装 WDA 或预装 WDA 过期失效：自动选择本机最佳证书 + 唯一 WDA Bundle ID 重新编译签名安装。
+ */
+export async function createIosSessionWithAutoWda(
+  baseConfig: SessionConfig,
+  createSession: (config: SessionConfig) => Promise<SessionState>,
+  deps: AutoIosWdaDeps = {},
+): Promise<SessionState> {
+  const checkSim = deps.isSimulator ?? isIosSimulator;
+  const checkWda = deps.detectInstalledWda ?? detectInstalledWda;
+  const checkSigning = deps.detectSigning ?? detectIosSigning;
+  const log = deps.log ?? (() => undefined);
+
+  if (await checkSim(baseConfig.deviceId)) {
+    log('info', '检测到 iOS 模拟器，免真机签名直接启动 WDA', { deviceId: baseConfig.deviceId });
+    return createSession({
+      ...baseConfig,
+      usePreinstalledWDA: false,
+      allowProvisioning: false,
+    });
+  }
+
+  const userSpecifiedSigning = Boolean(baseConfig.xcodeOrgId?.trim());
+  const installedWda = !userSpecifiedSigning ? await checkWda(baseConfig.deviceId).catch(() => null) : null;
+
+  if (installedWda) {
+    log('info', '检测到真机已预装 WDA，优先尝试免签名直接拉起', {
+      deviceId: baseConfig.deviceId,
+      wdaBundleId: installedWda,
+    });
+    try {
+      return await createSession({
+        ...baseConfig,
+        usePreinstalledWDA: true,
+        wdaBundleId: baseConfig.wdaBundleId || installedWda,
+      });
+    } catch (cause) {
+      log('warn', '预装 WDA 拉起失败（可能签名已过期），自动回退为重新签名安装 WDA', {
+        deviceId: baseConfig.deviceId,
+        wdaBundleId: installedWda,
+        reason: cause instanceof Error ? cause.message : String(cause),
+      });
+    }
+  }
+
+  const signedConfig: SessionConfig = { ...baseConfig, usePreinstalledWDA: false };
+  if (!userSpecifiedSigning) {
+    const selection = await checkSigning(baseConfig.deviceId, baseConfig.bundleId).catch(() => null);
+    if (selection) {
+      signedConfig.xcodeOrgId = selection.teamId;
+      signedConfig.xcodeSigningId = selection.signingId;
+      if (!signedConfig.wdaBundleId) signedConfig.wdaBundleId = selection.wdaBundleId;
+      signedConfig.allowProvisioning = true;
+      log('info', '自动选择本机 WDA 签名团队并安装 WDA', {
+        teamId: selection.teamId,
+        signingId: selection.signingId,
+        identity: selection.candidate.identity,
+        score: selection.candidate.score,
+        reason: selection.candidate.reason,
+        profile: selection.candidate.profile?.name,
+        wdaBundleId: signedConfig.wdaBundleId,
+      });
+    } else {
+      log('warn', '未在当前电脑找到可用的 Apple Development 证书，且手机未预装可用 WDA');
+    }
+  }
+
+  return createSession(signedConfig);
+}
+
+function deriveWdaBundleId(bundleId?: string, teamId?: string): string {
+  if (bundleId?.trim()) {
+    const base = bundleId.replace(/[^A-Za-z0-9.-]/g, '');
+    return `${base || 'com.echobench'}.WebDriverAgentRunner`;
+  }
+  const suffix = (teamId ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return suffix ? `com.echobench.${suffix}.WebDriverAgentRunner` : 'com.echobench.WebDriverAgentRunner';
 }

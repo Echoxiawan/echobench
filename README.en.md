@@ -10,7 +10,7 @@ Operate Android / iOS apps in your browser, record steps, validate locators in r
 
 [English](README.en.md) | [简体中文](README.md)
 
-![Version](https://img.shields.io/badge/version-1.0.0-orange?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.0.7-orange?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)
 ![Appium](https://img.shields.io/badge/Appium-3.8.0-662D91?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)
@@ -98,16 +98,19 @@ On macOS, drag `EchoBench.app` to Applications first; do not run it directly fro
 
 ## Core capabilities
 
-- **Recording and replay** — tap, input, swipe, back, double-tap, long-press, and pinch; supports single-step debugging and replay from any step.
+- **Recording and replay** — tap, input, swipe, back, double-tap, long-press, and pinch; supports **locator-first and relative ratio coordinates (`0~1`)**, automatic target app package/bundleId capture, single-step debugging, and replay from any step.
+- **Batch YAML replay and real-time webhook reporting** — batch import YAML suites per Android/iOS platform in natural filename order (`1, 2…9, 10`); supports **matrix** (all cases on every device) and **shard** dispatch with strict single-case serial execution per device, unified initial-page reset (restart app / DeepLink / Setup YAML / activate only), custom report directory, per-case JSON persistence, and asynchronous webhook delivery with default `packageId / platform / batchId / batchName` metadata.
+- **Resource-saving headless view toggle** — toggle live video on/off anytime in single-device or batch replay; batch mode disables live video by default while allowing on-demand snapshots or per-device live streaming.
 - **Locator candidates and real-time validation** — each tap generates multiple candidates and uses Appium `/elements` to confirm uniqueness and element bounds; safe candidates are used when the primary locator fails.
 - **Assertions** — exists, visible/hidden, enabled/disabled, checked/unchecked, text match, empty, and page stable; assertions are editable `wait` steps.
-- **Gestures and keyboard** — drag directly on the device mirror; keyboard input is enabled by default, supports Chinese input methods, and merges continuous typing into one step.
+- **Gestures and keyboard** — drag directly on the device mirror (recording relative swipe ratios across screen sizes); keyboard input is enabled by default, supports Chinese input methods, and merges continuous typing into one step.
 - **Multi-device sync** — operate any one device and have every participating Android/iOS device execute the same tap, swipe, input, or back action; live/sync switches are independent. Operation only, no recording.
+- **Adaptive cross-Mac iOS connection** — simulators connect without signing; physical devices prefer preinstalled WDA and automatically fall back to local Xcode certificate/profile signing when WDA is missing or expired.
 - **Attach session and element tree** — take over an existing Appium session; expand the native hierarchy, search attributes, highlight elements, and generate locators from a node.
 - **Multi-language export** — runnable WebdriverIO JavaScript, Appium Python Client, and Appium Java Client scripts.
 - **AI test-case export** — configure an OpenAI-compatible endpoint globally, enter the test-case title manually, and export one operation plus optional assertion per CSV row.
 - **Environment checks** — check Node, Appium drivers, adb, scrcpy, JDK, Android SDK, and Xcode by OS; missing system tools have install actions.
-- **Draft and workbench** — steps, project name, device config, and replay settings are cached locally; drafts restore, steps can be reordered, labeled, and annotated.
+- **Draft and workbench** — steps, project name, device config, replay settings, and batch replay preferences are cached locally; drafts restore, steps can be reordered, labeled, and annotated.
 
 ## Platform support
 
@@ -149,6 +152,8 @@ Android video does not use Appium screenshot polling and does not require FFmpeg
 | [YAML format](docs/en/yaml.md) | Actions, assertions, replay policy, candidate structure |
 | [Script export](docs/en/export.md) | WebdriverIO, Python, and Java runners |
 | [Multi-device sync](docs/en/multi-device.md) | One-device operation, multi-device execution, and platform risks |
+| [Batch YAML replay (ZH)](docs/batch-replay.md) | Matrix/shard dispatch, natural filename order, unified initial page, headless mode, and report directory |
+| [Third-party report API (ZH)](docs/third-party-report-api.md) | Batch replay JSON report schema, webhook protocol, and server integration examples |
 | [Attach session and element tree](docs/en/inspect-session.md) | Session ID, attach mode, element tree, and node-based locators |
 | [AI test-case export](docs/en/ai-export.md) | OpenAI-compatible configuration, CSV structure, and assertion rules |
 | [Logs and cleanup](docs/en/operations.md) | Log rotation, environment variables, shutdown, and residual processes |

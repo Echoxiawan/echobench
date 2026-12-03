@@ -45,9 +45,9 @@ ${caps || '    // 无额外 capabilities'}
   record Policy(int timeout, int settleTimeout, int retries, int retryDelay, int pollInterval,
                 boolean settle, boolean verify) {}
 
-  record Step(String action, String description, Loc locator, double[] coordinate, int[] start, int[] end,
-              String value, boolean clearFirst, boolean secret, String direction, int duration, double scale, String condition,
-              String expect, String match, int timeout, Policy policy) {}
+  record Step(String action, String description, String mode, Loc locator, double[] coordinate, int[] start, int[] end,
+              double[] startRatio, double[] endRatio, String value, boolean clearFirst, boolean secret, String direction,
+              int duration, double scale, String condition, String expect, String match, int timeout, Policy policy) {}
 
   static final List<Step> STEPS = List.of(
   ${steps}
@@ -83,8 +83,9 @@ ${caps || '    // 无额外 capabilities'}
         for (int attempt = 0; attempt <= policy.retries(); attempt++) {
           boolean dispatched = false;
           try {
-            WebElement element = step.locator() == null ? null : waitTarget(driver, step, policy);
-            if (step.locator() == null && policy.settle() && pageDirty) {
+            boolean useCoordinate = "coordinate".equals(step.mode()) || step.locator() == null;
+            WebElement element = useCoordinate ? null : waitTarget(driver, step, policy);
+            if (element == null && policy.settle() && pageDirty) {
               if (!pageStable(driver, policy, policy.settleTimeout())) System.out.println("页面持续变化，继续执行");
               pageDirty = false;
             }
@@ -116,18 +117,21 @@ ${caps || '    // 无额外 capabilities'}
                 break;
               }
               case "input": {
-                if (element == null) throw new RuntimeException("输入步骤必须包含控件定位器");
                 dispatched = true;
-                if (step.clearFirst()) element.clear();
-                element.sendKeys(step.value() == null ? "" : step.value());
-                if (policy.verify() && !step.secret()) {
-                  String password = element.getAttribute("password");
-                  if (!"true".equalsIgnoreCase(password)) {
-                    String actual = element.getText();
-                    if (actual != null && !actual.equals(step.value())) {
-                      throw new RuntimeException("输入校验失败：期望「" + step.value() + "」，实际「" + actual + "」");
+                if (element != null) {
+                  if (step.clearFirst()) element.clear();
+                  element.sendKeys(step.value() == null ? "" : step.value());
+                  if (policy.verify() && !step.secret()) {
+                    String password = element.getAttribute("password");
+                    if (!"true".equalsIgnoreCase(password)) {
+                      String actual = element.getText();
+                      if (actual != null && !actual.equals(step.value())) {
+                        throw new RuntimeException("输入校验失败：期望「" + step.value() + "」，实际「" + actual + "」");
+                      }
                     }
                   }
+                } else {
+                  inputAtCoordinate(driver, step);
                 }
                 break;
               }
@@ -371,13 +375,30 @@ ${caps || '    // 无额外 capabilities'}
     }
   }
 
+  static void inputAtCoordinate(AppiumDriver driver, Step step) throws Exception {
+    if (step.coordinate() == null) throw new RuntimeException("输入步骤既没有定位器，也没有坐标");
+    Dimension size = driver.manage().window().getSize();
+    tapPoint(driver, (int) (size.width * step.coordinate()[0]), (int) (size.height * step.coordinate()[1]));
+    Thread.sleep(250);
+    WebElement active = driver.switchTo().activeElement();
+    if (step.clearFirst()) {
+      try { active.clear(); } catch (Exception ignored) {}
+    }
+    active.sendKeys(step.value() == null ? "" : step.value());
+  }
+
   static void swipe(AppiumDriver driver, Step step) {
     Dimension size = driver.manage().window().getSize();
     int x1;
     int y1;
     int x2;
     int y2;
-    if (step.start() != null && step.end() != null) {
+    if (step.startRatio() != null && step.endRatio() != null) {
+      x1 = (int) (size.width * step.startRatio()[0]);
+      y1 = (int) (size.height * step.startRatio()[1]);
+      x2 = (int) (size.width * step.endRatio()[0]);
+      y2 = (int) (size.height * step.endRatio()[1]);
+    } else if (step.start() != null && step.end() != null) {
       x1 = step.start()[0];
       y1 = step.start()[1];
       x2 = step.end()[0];
@@ -422,18 +443,24 @@ ${caps || '    // 无额外 capabilities'}
 }
 
 function stepJava(step: PlannedStep): string {
+  const mode = nullable(step.mode);
   const locator = step.locator ? `new Loc(${javaString(step.locator.strategy)}, ${javaString(step.locator.value)})` : 'null';
   const coordinate = step.coordinate ? `new double[]{${step.coordinate.xRatio}, ${step.coordinate.yRatio}}` : 'null';
   const start = step.start ? `new int[]{${step.start.x}, ${step.start.y}}` : 'null';
   const end = step.end ? `new int[]{${step.end.x}, ${step.end.y}}` : 'null';
+  const startRatio = step.startRatio ? `new double[]{${step.startRatio.xRatio}, ${step.startRatio.yRatio}}` : 'null';
+  const endRatio = step.endRatio ? `new double[]{${step.endRatio.xRatio}, ${step.endRatio.yRatio}}` : 'null';
   const policy = step.policy;
   const args = [
     javaString(step.action),
     javaString(step.description),
+    mode,
     locator,
     coordinate,
     start,
     end,
+    startRatio,
+    endRatio,
     nullable(step.value),
     String(step.clearFirst ?? false),
     String(step.secret ?? false),

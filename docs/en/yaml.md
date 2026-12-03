@@ -68,7 +68,7 @@ A loadable example is available at [`examples/login.yaml`](../../examples/login.
 | `longPress` | `target`, `duration` | Long-press the target; `duration` is in milliseconds |
 | `pinch` | `direction`, `scale`, `duration`, optional `target` | Pinch out (`out`) or in (`in`); uses the target center when available |
 | `input` | `target`, `value`, `clearFirst`, optional `secret` | Wait for the field, optionally clear it, and type; `secret: true` skips text verification but does not hide the value |
-| `swipe` | `direction`, `duration`, optional `start`, `end` | Swipe along the recorded trajectory; uses a default trajectory when coordinates are absent |
+| `swipe` | `direction`, `duration`, optional `startRatio`, `endRatio`, `start`, `end` | Prefers relative ratio trajectories (`0~1`) across screen sizes with pixel fallback; uses a default trajectory when absent |
 | `back` | None | Go back |
 | `wait` | `timeout`; control conditions require `target` | Wait for exists, visible/hidden, enabled/disabled, checked/unchecked, text, empty, or page stable; timeout stops replay |
 
@@ -80,11 +80,15 @@ A step can override the global policy with `policy`: `timeout`, `settleTimeout`,
 - `retries` applies only to actions that are safe to retry, such as input verification. Taps, swipes, back, and gestures are never retried after they are sent.
 - Input steps can use `policy.verify: true` to verify the field text after typing.
 
-### Coordinate fallback
+### Coordinate mode and fallback
 
-`coordinateFallback` is off by default. If a step has a locator and the control cannot be found, replay fails instead of silently tapping a recorded coordinate that may belong to another screen. Enable it only when coordinate fallback is intentional.
+- **Explicit relative coordinate mode (`target.mode: coordinate`)**: `tap`, `doubleTap`, `longPress`, `pinch`, and `input` can explicitly run in relative ratio coordinate mode (`xRatio / yRatio` in `0~1`), skipping UI-tree lookup for canvas/game/custom-rendered screens across different resolutions.
+- **Coordinate fallback (`coordinateFallback`)**: off by default. If a step in locator mode cannot find its control, replay fails instead of silently tapping a recorded coordinate that may belong to another screen. Enable it only when coordinate fallback is intentional.
+- Steps with only coordinates and no locator are not affected by this switch; they always use the recorded relative coordinate.
 
-Steps with only coordinates and no locator are not affected by this switch; they always use the recorded coordinate.
+### Automatic app identifier capture
+
+When recording or saving YAML, EchoBench automatically populates `capabilities.appPackage` (and `appActivity`) on Android or `capabilities.bundleId` on iOS so single-device replay and batch replay initial-page resets work out of the box.
 
 ### Locator fallback
 
