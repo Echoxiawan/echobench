@@ -13,10 +13,11 @@ const PLATFORM_IDS: Record<Platform, string[]> = {
   android: [...COMMON_IDS, 'driver-uiautomator2', 'adb', 'android-sdk', 'java'],
   ios: [...COMMON_IDS, 'driver-xcuitest', 'xcode', 'java'],
 };
+const WINDOWS_IOS_IDS = ['node', 'itunes', 'go-ios'];
 
 export function relevantConnectionChecks(report: DoctorReport | null | undefined, platform: Platform): DoctorCheck[] {
   if (!report) return [];
-  const ids = new Set(PLATFORM_IDS[platform]);
+  const ids = new Set(platform === 'ios' && report.system.platform === 'win32' ? WINDOWS_IOS_IDS : PLATFORM_IDS[platform]);
   return report.checks.filter((check) => ids.has(check.id));
 }
 

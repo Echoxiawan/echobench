@@ -33,8 +33,11 @@ echobench/
 │   └── export-java.ts     # Appium Java Client export
 ├── server/
 │   ├── index.ts           # HTTP/SSE, device discovery, ADB control, lifecycle
-│   ├── devices.ts         # adb / xctrace device parsing
-│   ├── doctor.ts          # Environment checks
+│   ├── batch-replay.ts    # Batch YAML scheduler (matrix/shard), natural order, atomic JSON reports & async webhooks
+│   ├── ios-signing.ts     # Cross-Mac adaptive WDA connection (preinstalled first + auto signing fallback)
+│   ├── windows-ios.ts     # Windows physical iOS bridge (go-ios device discovery, iOS 12–16 DDI mount, iOS 17+ tunnel, WDA forward)
+│   ├── devices.ts         # adb / xctrace / simctl device parsing
+│   ├── doctor.ts          # Environment checks (including Windows iTunes & bundled go-ios)
 │   ├── system.ts          # OS capabilities and package managers
 │   ├── setup.ts           # Install planning and execution
 │   ├── ai.ts              # AI case generation, connectivity, CSV
@@ -44,11 +47,13 @@ echobench/
 │   └── video-stream.ts    # Per-device scrcpy H.264 / WDA MJPEG
 ├── src/
 │   ├── App.tsx            # Recording workbench, multi-device workspace, video decoding
+│   ├── BatchWorkspace.tsx # Batch replay workbench, device progress board & on-demand live view
+│   ├── batch-config.ts    # Persisted batch replay settings (excluding YAML queue)
 │   ├── ai-config.ts       # Browser-local AI settings
 │   ├── setup-plan.ts      # Startup install policy
 │   ├── draft.ts           # Draft cache and validation
 │   ├── layout.ts          # Column-width memory and narrow-screen compression
-│   ├── studio-api.ts      # Browser API/SSE client
+│   ├── studio-api.ts      # Browser API & singleton SSE client
 │   ├── styles.css         # Styles
 │   └── types.ts           # Shared types
 ├── test/                  # node:test suites

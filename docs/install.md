@@ -1,6 +1,6 @@
 # 安装与依赖
 
-EchoBench 默认在浏览器中运行，本地 Node.js 服务只监听 `127.0.0.1:4710`。Android 支持 Windows、macOS 和 Linux；iOS 自动化只能在 macOS 上运行。
+EchoBench 默认在浏览器中运行，本地 Node.js 服务只监听 `127.0.0.1:4710`。Android 支持 Windows、macOS 和 Linux；iOS 真机支持 macOS 与 Windows（Windows 需手机已预装有效签名的 WDA、电脑已安装 iTunes / Apple 设备驱动），iOS 模拟器仅支持 macOS。
 
 ## 前置条件
 
@@ -190,6 +190,28 @@ EchoBench 已启动：http://127.0.0.1:4710
 ```
 
 不要关闭这个 PowerShell。用 Chrome 或 Edge 打开 [http://127.0.0.1:4710](http://127.0.0.1:4710)。Appium 会在第一次连接设备时由项目自动启动，无需再开第二个 Appium 终端。
+
+---
+
+## Windows 10/11：iOS 真机配置
+
+Windows 版本通过内置的 **`go-ios` + `wintun.dll`** 直接拉起并连接手机上的 WebDriverAgent（无需 Xcode、无需安装 `xcuitest` 驱动），支持单机录制回放、多端同步与批量回放。
+
+### 使用前提（默认满足以下两项）
+
+1. **手机已安装有效签名的 WDA（WebDriverAgentRunner）**：
+   - Windows 无法从源码编译 WDA，请提前通过 Mac（Xcode / 公司证书）或 Sideloadly / AltServer 将签名版 WDA 安装到目标 iPhone，并在手机「设置 → 通用 → VPN 与设备管理」中信任开发者证书；
+   - iOS 16+ 需在手机「设置 → 隐私与安全性 → 开发者模式」开启开发者模式。
+2. **电脑已安装 iTunes 或「Apple 设备（Apple Devices）」驱动**：
+   - 推荐在 Microsoft Store 安装官方 **Apple 设备（Apple Devices）**，或安装官方桌面版 **iTunes**（确保系统服务 `Apple Mobile Device Service` 正在运行）；
+   - EchoBench 的「环境体检」会自动检测 `iTunes / Apple 驱动（iOS 真机）` 与内置 `go-ios` 状态，缺失时提供 `winget` 一键安装入口。
+3. **iOS 版本差异说明（全面支持 iOS 12–18+ 低版本与高版本）**：
+   - **iOS 12–16（低版本）**：无需 RemoteXPC 隧道、无需管理员权限；EchoBench 会自动调用 `go-ios image auto` 下载并挂载对应版本的 DeveloperDiskImage（DDI，缓存到应用数据目录），并对旧版 WDA 自动兼容 `/window/size` 与 `/wda/tap/0` 接口。
+   - **iOS 17–18+（高版本）**：`wintun.dll` 已随 Windows 桌面安装包内置在 `resources/go-ios/` 目录中，无需手动下载；首次连接 iOS 17+ 真机时，请**右键以管理员身份运行 EchoBench**，以便 `go-ios` 建立 RemoteXPC 虚拟网卡隧道。
+4. **源码开发模式（非安装包）**：
+   - 如通过 `git clone` 源码在 Windows 上运行，可执行 `npm run desktop:prepare:go-ios` 一键下载内置 `ios.exe` 与 `wintun.dll` 到 `resources/go-ios/`。
+
+> 注意：Windows 仅支持 **iOS 真机**，不支持 iOS 模拟器。
 
 ---
 

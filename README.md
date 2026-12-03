@@ -6,7 +6,9 @@
 
 _Record. Replay. Echo._
 
-在本机浏览器中操作 Android / iOS 应用，录制步骤、实时校验定位器、操作一台设备并让其他设备同步执行，然后回放。
+Operate Android / iOS apps in your browser, record steps, validate locators in real time, run the same action across multiple devices, and replay.
+
+English | [简体中文](README.zh-CN.md)
 
 ![Version](https://img.shields.io/badge/version-1.0.7-orange?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)
@@ -17,60 +19,58 @@ _Record. Replay. Echo._
 
 </div>
 
-[English](README.en.md) | 简体中文
+EchoBench is a **local-first** mobile test studio. You click on a device mirror in the browser; EchoBench sends the action to a physical device or emulator, identifies targets through the Appium UI tree, and records taps, input, swipes, and back actions as an editable, replayable YAML DSL. It also provides multi-device live views, **one-device operation with multi-device execution**, real-time locator validation, and AI-assisted CSV test-case export.
 
-EchoBench 是一个**本机优先**的移动测试工作台。人在浏览器中点击设备镜像，工具同步操作真机或模拟器，通过 Appium 控件树或相对比例坐标识别目标，并把点击、输入、滑动、返回等动作记录为可编辑、可回放的 YAML DSL。它同时支持多设备实时画面、一台操作多台同步执行、多机批量 YAML 回放（含统一初始页复位、格式化 JSON 报告落盘与第三方 API 实时上报）、实时定位器校验，以及基于当前步骤的 AI CSV 用例导出。
+EchoBench can run from source in the browser or as an Electron desktop app. The desktop build reuses the same frontend and server, bundles Chromium, and checks GitHub Releases on every platform; when an update exists it shows the version, release notes, and a download URL for manual installation. Browser mode does not check for updates.
 
-当前版本既可以通过源码 + 浏览器运行，也可以构建 Electron 桌面版。桌面版复用同一套前端和服务端，自带 Chromium；Electron 桌面版在所有平台都会检查 GitHub Releases，有更新时提示版本、发布说明和下载地址，由用户手动下载安装；Web 模式不检查更新。
+## Screenshots
 
-## 界面
+![EchoBench recording, assertions, and locator candidates](docs/screenshots/recording.png)
 
-![EchoBench 录制与候选定位器](docs/screenshots/recording.png)
-
-<sub>录制步骤、断言和候选定位器。截图来自本地 Android 模拟器，示例页面仅用于演示。</sub>
+<sub>Recording steps, assertions, and locator candidates. Captured from a local Android emulator; the sample pages are for demonstration only.</sub>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/live.png" alt="连接设备与实时画面" width="100%"><br><sub><b>连接设备与实时画面</b></sub></td>
-<td width="50%"><img src="docs/screenshots/element-tree.png" alt="元素树与按节点定位" width="100%"><br><sub><b>元素树与按节点定位</b></sub></td>
+<td width="50%"><img src="docs/screenshots/live.png" alt="Connected device and live view" width="100%"><br><sub><b>Connected device and live view</b></sub></td>
+<td width="50%"><img src="docs/screenshots/element-tree.png" alt="Element tree and node-based locators" width="100%"><br><sub><b>Element tree and node-based locators</b></sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/screenshots/multi-device.png" alt="多端同步" width="100%"><br><sub><b>多端同步</b>：操作一台，其他设备一起执行</sub></td>
-<td width="50%"><img src="docs/screenshots/ai-export.png" alt="AI 用例导出" width="100%"><br><sub><b>AI 用例导出</b></sub></td>
+<td width="50%"><img src="docs/screenshots/multi-device.png" alt="Multi-device sync" width="100%"><br><sub><b>Multi-device sync</b>: operate one, the others execute together</sub></td>
+<td width="50%"><img src="docs/screenshots/ai-export.png" alt="AI test-case export" width="100%"><br><sub><b>AI test-case export</b></sub></td>
 </tr>
 <tr>
-<td colspan="2" align="center"><img src="docs/screenshots/settings.png" alt="全局设置与 AI 配置" width="50%"><br><sub><b>全局设置与 AI 配置</b></sub></td>
+<td colspan="2" align="center"><img src="docs/screenshots/settings.png" alt="Global settings and AI configuration" width="50%"><br><sub><b>Global settings and AI configuration</b></sub></td>
 </tr>
 </table>
 
-<sub>工作台、元素树、多端同步、AI 导出和全局设置；示例页面仅用于演示。</sub>
+<sub>Workbench, element tree, multi-device sync, AI export, and global settings. Sample pages are for demonstration only.</sub>
 
-## 为什么是 EchoBench
+## Why EchoBench
 
-- **本地优先** — 数据、设备、日志和 AI 配置留在本机，没有账号、云端队列或第三方设备农场依赖。
-- **定位器可解释** — 候选、命中数、推荐/脆弱和回放降级过程全部可见，不只给一个黑盒选择器。
-- **多设备同步** — 在一台设备画面上操作，指令广播到所有参与同步的设备一起执行；每台独立实时/同步开关和在线状态。
-- **附加而不接管** — 可以连接已有 Appium 会话，脱离时默认不结束外部会话。
-- **AI 自主可控** — AI 只是可选能力，支持任意 OpenAI 兼容接口，也可接本地模型。
-- **脚本可带走** — YAML、WebdriverIO、Python、Java 都可以离开工具运行。
+- **Local-first** — data, devices, logs, and AI settings stay on your machine. No account, cloud queue, or third-party device farm is required.
+- **Explainable locators** — candidates, match counts, recommended/brittle roles, and replay fallback decisions are visible, not a black-box selector.
+- **Multi-device sync** — operate one device and broadcast the action to every participating device; each device has independent live/sync switches and online state.
+- **Attach without taking over** — connect to an existing Appium session; detaching does not end the external session by default.
+- **Controllable AI** — AI is optional and works with any OpenAI-compatible endpoint, including local models.
+- **Portable scripts** — YAML, WebdriverIO, Python, and Java can all run outside EchoBench.
 
-适合需要本机调试、兼容性对比和从手工步骤过渡到脚本的 QA/开发；不适合大规模云真机矩阵或企业级测试管理。完整对比见 [同类产品对比](docs/comparison.md)。
+It is a good fit for QA and developers who need local debugging, compatibility comparison, and a path from manual steps to scripts. It is not a large-scale cloud device matrix or an enterprise test-management suite. See [Comparison](docs/en/comparison.md).
 
-## 与同类产品对比
+## Comparison
 
-| 类别 / 代表产品 | EchoBench 的差异 |
+| Category / representative | How EchoBench differs |
 |---|---|
-| 元素检查工具（Appium Inspector） | 不止检查元素：还能录制、回放、候选校验、多端同步和 AI CSV |
-| 开源流程工具（Maestro） | 有实时设备画面、交互式录制、定位器候选与实时校验、多设备同步 |
-| 图像/游戏测试（Airtest / Poco） | 更偏原生控件树和语义定位；目前不做视觉识别 |
-| 云设备农场（BrowserStack / Sauce Labs / LambdaTest） | 不上传数据、无云端分钟计费、本地调试方便；没有大规模并发和云设备覆盖 |
-| 商业测试套件（Katalon / TestComplete / Ranorex） | 本地、轻量、可审阅、无许可费用；测试管理和企业治理需要后续补齐 |
+| Element inspection tools (Appium Inspector) | More than inspection: recording, replay, candidate validation, multi-device sync, and AI CSV |
+| Open-source flow tools (Maestro) | Live device views, interactive recording, locator candidates with real-time validation, and multi-device sync |
+| Visual / game testing (Airtest / Poco) | Focused on native UI trees and semantic locators; no visual recognition at this stage |
+| Cloud device farms (BrowserStack / Sauce Labs / LambdaTest) | Data stays local, no per-minute cloud billing, convenient local debugging; no large-scale concurrency or cloud device coverage |
+| Commercial suites (Katalon / TestComplete / Ranorex) | Local, lightweight, reviewable, no license fee; test management and enterprise governance are not yet covered |
 
-[完整对比与适用场景](docs/comparison.md)
+[Full comparison and use cases](docs/en/comparison.md)
 
-## 快速开始
+## Quick start
 
-前置条件：Node.js `22.12+`、Chrome 或 Edge、Android SDK Platform-Tools、scrcpy `3.2`、JDK；iOS 还需要 macOS 和完整 Xcode。
+Prerequisites: Node.js `22.12+`, Chrome or Edge, Android SDK Platform-Tools, scrcpy `3.2`, and a JDK. iOS also requires macOS and a full Xcode installation.
 
 ```bash
 npm ci
@@ -78,143 +78,145 @@ npm run build
 npm start
 ```
 
-打开 `http://127.0.0.1:4710`，选择设备并点击“连接设备”。Appium 会在第一次连接时由项目自动启动，不需要全局安装 Appium，也不需要再开一个 Appium 终端。
+Open `http://127.0.0.1:4710`, choose a device, and click **Connect**. Appium starts automatically on the first connection; you do not need a global Appium installation or a second Appium terminal.
 
-以上是 **Web 模式**。桌面版：
+The commands above are for **browser mode**. Desktop:
 
 ```bash
-npm run desktop:dev          # 开发
-./local-package.sh --dir     # 生成未签名应用目录
-./local-package.sh --dist    # 生成当前系统安装包，macOS 为 DMG
+npm run desktop:dev          # development
+./local-package.sh --dir     # unpacked app directory
+./local-package.sh --dist    # installer for this OS; DMG on macOS
 ```
 
-macOS 请把 `EchoBench.app` 拖到“应用程序”后再运行，不要直接从 DMG 双击；未签名版本首次打开需要右键 → 打开。
+On macOS, drag `EchoBench.app` to Applications first; do not run it directly from the DMG. For the unsigned build, right-click → Open on first launch.
 
-- 完整安装（Windows / macOS / Linux）：[安装与依赖](docs/install.md)
-- 连接设备、录制第一条流程、断言和回放：[快速开始](docs/quickstart.md)
-- 从打开产品到录制、断言、回放和导出：[EchoBench 使用手册](docs/user-guide.md)
-- 桌面版安装包与更新：[GitHub Releases](https://github.com/Echoxiawan/echobench/releases)
-- 第一次 iOS 真机连接需要 Xcode / WebDriverAgent 签名配置，见安装文档。
+- Full installation (Windows / macOS / Linux): [Installation](docs/en/install.md)
+- Connect a device, record your first flow, add assertions, and replay: [Quick start](docs/en/quickstart.md)
+- From first launch to recording, assertions, replay, and export: [EchoBench user guide](docs/en/user-guide.md)
+- Desktop installers and updates: [GitHub Releases](https://github.com/Echoxiawan/echobench/releases)
+- The first physical iOS connection needs Xcode and WebDriverAgent signing; see the installation guide.
 
-## 核心能力
+## Core capabilities
 
-- **录制与回放** — 点击、输入、滑动、返回、双击、长按、缩放；支持**控件优先 / 相对比例坐标（0~1）**双模式录制与切换、自动写入目标应用包名（`appPackage` / `bundleId`）、单步调试和从任意步骤开始回放。
-- **批量 YAML 回放与实时上报** — 指定 Android / iOS 平台批量导入 YAML，按文件名自然顺序（`1, 2…9, 10`）执行；支持**多机同测**与**分片均衡**两种分发策略（单设备同一时刻严格只跑 1 条用例）、统一初始页复位（重启应用 / DeepLink / Setup YAML / 仅拉起）、自定义报告目录，**每完成 1 条立即落盘 JSON 并异步推送第三方 API**（含默认预置 `packageId / platform / batchId / batchName` 且可自由增删）。
-- **省资源无画面开关** — 单设备工作台与批量回放均可按需开关实时视频流；批量回放默认关闭画面节省 CPU/内存，需要观察时可单帧抓拍或单台随时开启实时流。
-- **候选定位器与实时校验** — 每次点击生成多策略候选，用 Appium `/elements` 确认唯一性和元素范围；主定位失效时按唯一安全候选降级。
-- **断言** — 出现、可见/隐藏、可用/禁用、选中/未选中、文本匹配、内容为空和页面稳定；可作为独立 `wait` 步骤编辑。
-- **手势与键盘** — 设备画面上直接拖拽滑动（记录相对比例轨迹跨分辨率复用）；键盘输入默认开启，支持中文输入法，连续输入会合并成一条步骤。
-- **多端同步** — 操作任意一台设备，其他参与同步的 Android/iOS 设备一起执行点击、滑动、输入和返回；实时/同步开关独立，只操作不录制。
-- **iOS 跨机自适应连接** — 模拟器自动免签名启动；真机优先免签复用已装 WDA，未装或签名失效时自动匹配本机开发证书与描述文件重签安装。
-- **附加会话与元素树** — 接管已有 Appium 会话；展开原生控件层级、搜索属性、高亮元素并按节点精确生成定位器。
-- **多语言导出** — WebdriverIO JavaScript、Appium Python Client、Appium Java Client 三种可运行脚本。
-- **AI 用例导出** — 全局配置 OpenAI 兼容接口，人工填写用例标题，按行导出操作步骤和可选断言 CSV。
-- **启动环境自检** — 按操作系统检查 Node、Appium 驱动、adb、scrcpy、JDK、Android SDK 和 Xcode；缺失项提供安装入口。
-- **草稿与工作台** — 步骤、项目名、设备配置、回放策略与批量回放配置自动缓存；草稿可恢复，步骤可拖拽排序、加标签和备注。
+- **Recording and replay** — tap, input, swipe, back, double-tap, long-press, and pinch; supports **locator-first and relative ratio coordinates (`0~1`)**, automatic target app package/bundleId capture, single-step debugging, and replay from any step.
+- **Batch YAML replay and real-time webhook reporting** — batch import YAML suites per Android/iOS platform in natural filename order (`1, 2…9, 10`); supports **matrix** (all cases on every device) and **shard** dispatch with strict single-case serial execution per device, unified initial-page reset (restart app / DeepLink / Setup YAML / activate only), custom report directory, per-case JSON persistence, and asynchronous webhook delivery with default `packageId / platform / batchId / batchName` metadata.
+- **Resource-saving headless view toggle** — toggle live video on/off anytime in single-device or batch replay; batch mode disables live video by default while allowing on-demand snapshots or per-device live streaming.
+- **Locator candidates and real-time validation** — each tap generates multiple candidates and uses Appium `/elements` to confirm uniqueness and element bounds; safe candidates are used when the primary locator fails.
+- **Assertions** — exists, visible/hidden, enabled/disabled, checked/unchecked, text match, empty, and page stable; assertions are editable `wait` steps.
+- **Gestures and keyboard** — drag directly on the device mirror (recording relative swipe ratios across screen sizes); keyboard input is enabled by default, supports Chinese input methods, and merges continuous typing into one step.
+- **Multi-device sync** — operate any one device and have every participating Android/iOS device execute the same tap, swipe, input, or back action; live/sync switches are independent. Operation only, no recording.
+- **Adaptive cross-Mac iOS connection** — simulators connect without signing; physical devices prefer preinstalled WDA and automatically fall back to local Xcode certificate/profile signing when WDA is missing or expired.
+- **Attach session and element tree** — take over an existing Appium session; expand the native hierarchy, search attributes, highlight elements, and generate locators from a node.
+- **Multi-language export** — runnable WebdriverIO JavaScript, Appium Python Client, and Appium Java Client scripts.
+- **AI test-case export** — configure an OpenAI-compatible endpoint globally, enter the test-case title manually, and export one operation plus optional assertion per CSV row.
+- **Environment checks** — check Node, Appium drivers, adb, scrcpy, JDK, Android SDK, and Xcode by OS; missing system tools have install actions.
+- **Draft and workbench** — steps, project name, device config, replay settings, and batch replay preferences are cached locally; drafts restore, steps can be reordered, labeled, and annotated.
 
-## 平台支持
+## Platform support
 
-| 电脑系统 | Android 真机 | Android 模拟器 | iOS 真机 | iOS 模拟器 |
+| Host OS | Android physical | Android emulator | iOS physical | iOS simulator |
 | --- | ---: | ---: | ---: | ---: |
-| Windows 10/11 x64 | 支持 | 支持 | 不支持 | 不支持 |
-| macOS | 支持 | 支持 | 支持 | 支持 |
-| Linux x64 | 支持（未做完整真机矩阵验证） | 支持（未做完整真机矩阵验证） | 不支持 | 不支持 |
+| Windows 10/11 x64 | Supported | Supported | Supported (preinstalled WDA + iTunes) | Not supported |
+| macOS | Supported | Supported | Supported | Supported |
+| Linux x64 | Supported (not fully validated on a device matrix) | Supported (not fully validated on a device matrix) | Not supported | Not supported |
 
-iOS 自动化依赖 Xcode、XCUITest 和 iOS Simulator，只能在 macOS 上运行。Windows / Linux 会禁用 iOS 入口并隐藏 Xcode / XCUITest 检查。
+- **macOS**: full iOS physical device and simulator support via Xcode + XCUITest (reuses preinstalled WDA or signs automatically).
+- **Windows**: supports **physical iOS devices** assuming valid WDA is already installed on the phone and iTunes / Apple Devices driver is installed on the PC (`go-ios` and `wintun.dll` are bundled in the Windows desktop installer, and Environment Check verifies iTunes service status).
+- **Linux**: disables iOS entry points and supports Android only.
 
-## 工作原理
+## How it works
 
 ```mermaid
 flowchart LR
-    B["Chrome / Edge 工作台"] -->|点击、输入、回放| N["本地 Node.js 服务"]
+    B["Chrome / Edge workbench"] -->|tap, input, replay| N["Local Node.js service"]
     N --> Y["YAML DSL / JavaScript"]
     N --> A["Appium 3.8.0"]
     A --> U["UiAutomator2 / XCUITest"]
-    U --> T["控件树与语义定位"]
-    N --> D["ADB 低延迟控制"]
-    S["Android scrcpy-server"] -->|H.264 帧| N
-    N -->|带帧头的 H.264| M["WebCodecs 直接解码"]
+    U --> T["UI tree and semantic locators"]
+    N --> D["Low-latency ADB control"]
+    S["Android scrcpy-server"] -->|H.264 frames| N
+    N -->|H.264 with frame headers| M["WebCodecs decoding"]
     W["iOS WDA MJPEG"] --> N
     M --> B
     N --> B
 ```
 
-Android 视频不经过 Appium 截图轮询，也不依赖 FFmpeg。scrcpy-server 通过 ADB reverse 将带帧边界和 PTS 的 H.264 发给 Node.js，浏览器通过 WebCodecs 直接解码；解码积压时优先丢弃过期的非关键帧。更多设计见 [工作原理与代码结构](docs/architecture.md)。
+Android video does not use Appium screenshot polling and does not require FFmpeg. scrcpy-server sends H.264 with frame boundaries and PTS through ADB reverse to Node.js; the browser decodes it directly with WebCodecs and drops stale non-key frames when decoding falls behind. See [Architecture](docs/en/architecture.md).
 
-## 文档
+## Documentation
 
-| 文档 | 内容 |
+| Document | Contents |
 | --- | --- |
-| [文档索引](docs/README.md) | 所有安装、使用、运维和设计文档入口 |
-| [EchoBench 使用手册](docs/user-guide.md) | 面向新手的完整操作流程、环境体检、录制、断言、回放、导出和常见问题 |
-| [安装与依赖](docs/install.md) | Windows / macOS / Linux、Android SDK、scrcpy、JDK、Xcode、端口 |
-| [快速开始](docs/quickstart.md) | 连接设备、录制、断言、回放、草稿和停止 |
-| [YAML 脚本格式](docs/yaml.md) | 动作、断言、回放策略、候选定位器结构 |
-| [导出脚本](docs/export.md) | WebdriverIO、Python、Java 运行方式 |
-| [多端同步](docs/multi-device.md) | 一台操作、多台同步执行；实时/同步开关和平台风险 |
-| [批量 YAML 回放](docs/batch-replay.md) | 多机同测/分片均衡、自然顺序执行、统一初始页、省资源模式与报告目录 |
-| [第三方报告上报 API](docs/third-party-report-api.md) | 批量回放单条 JSON 报告格式、Webhook 上报协议与多语言服务端对接示例 |
-| [附加会话与元素树](docs/inspect-session.md) | Session ID、附加会话、元素树和按节点定位 |
-| [AI 用例导出](docs/ai-export.md) | OpenAI 兼容配置、CSV 结构和断言规则 |
-| [运行日志与清理](docs/operations.md) | 日志轮转、环境变量、停止顺序和残留进程 |
-| [性能与硬件占用](docs/performance.md) | Android/iOS 视频、iOS 延迟优化和多端开销 |
-| [常见问题](docs/troubleshooting.md) | 设备连接、iOS 签名、黑屏、定位风险和会话失败 |
-| [安全与已知限制](docs/limitations.md) | 本地服务风险、明文输入、功能边界和平台限制 |
-| [工作原理与代码结构](docs/architecture.md) | 数据流、目录说明、验证环境和设计取舍 |
-| [同类产品对比](docs/comparison.md) | 与元素检查、流程工具、云设备农场和代码框架的差异 |
-| [桌面版与在线更新](docs/desktop.md) | Electron 桌面壳、未签名打包、GitHub Releases 和更新策略 |
+| [Documentation index](docs/en/README.md) | Entry point for all English docs |
+| [EchoBench user guide](docs/en/user-guide.md) | Beginner-oriented environment checks, recording, assertions, replay, export, and troubleshooting |
+| [Installation](docs/en/install.md) | Windows / macOS / Linux, Android SDK, scrcpy, JDK, Xcode, ports |
+| [Quick start](docs/en/quickstart.md) | Connect a device, record, assert, replay, draft, and stop |
+| [YAML format](docs/en/yaml.md) | Actions, assertions, replay policy, candidate structure |
+| [Script export](docs/en/export.md) | WebdriverIO, Python, and Java runners |
+| [Multi-device sync](docs/en/multi-device.md) | One-device operation, multi-device execution, and platform risks |
+| [Batch YAML replay (ZH)](docs/batch-replay.md) | Matrix/shard dispatch, natural filename order, unified initial page, headless mode, and report directory |
+| [Third-party report API (ZH)](docs/third-party-report-api.md) | Batch replay JSON report schema, webhook protocol, and server integration examples |
+| [Attach session and element tree](docs/en/inspect-session.md) | Session ID, attach mode, element tree, and node-based locators |
+| [AI test-case export](docs/en/ai-export.md) | OpenAI-compatible configuration, CSV structure, and assertion rules |
+| [Logs and cleanup](docs/en/operations.md) | Log rotation, environment variables, shutdown, and residual processes |
+| [Performance](docs/en/performance.md) | Android/iOS video, iOS latency optimizations, and multi-device overhead |
+| [Troubleshooting](docs/en/troubleshooting.md) | Device connection, iOS signing, black screens, locator risk, and session failures |
+| [Security and limitations](docs/en/limitations.md) | Local-service risks, plaintext input, boundaries, and platform limits |
+| [Architecture](docs/en/architecture.md) | Data flow, source layout, verified environment, and tradeoffs |
+| [Comparison](docs/en/comparison.md) | Differences from inspection, flow, cloud-farm, and code-framework tools |
+| [Desktop app and online updates](docs/en/desktop.md) | Electron shell, unsigned packaging, GitHub Releases, and update policy |
 
-## 安全与隐私
+## Security and privacy
 
-- 服务只监听 `127.0.0.1:4710`，没有登录鉴权，不要反向代理或暴露到公网。
-- Appium 默认也没有认证；Server URL + Session ID 等同于设备控制权。
-- YAML、界面和导出脚本会明文保存输入值，不要录制真实密码、令牌或个人敏感信息。`secret: true` 不会隐藏或加密内容。
-- 草稿和 AI 配置保存在当前浏览器 localStorage；AI 请求只临时经过本地服务。
-- 运行日志可能包含页面 source 和设备信息，提交 Issue 前请脱敏。
+- The service listens only on `127.0.0.1:4710` and has no login. Do not reverse-proxy it or expose it to the public internet.
+- Appium also has no authentication by default; a server URL plus Session ID is equivalent to device control.
+- YAML, the UI, and exported scripts store input values in plaintext. Do not record real passwords, tokens, or personal sensitive data. `secret: true` does not hide or encrypt values.
+- Drafts and AI settings live in the current browser's localStorage; AI requests pass through the local service only temporarily.
+- Logs may contain page source and device information. Redact them before filing an issue.
 
-漏洞披露方式见 [SECURITY.md](SECURITY.md)，完整限制见 [安全与已知限制](docs/limitations.md)。
+For vulnerability disclosure, see [SECURITY.md](SECURITY.md). For full limitations, see [Security and limitations](docs/en/limitations.md).
 
-## 贡献
+## Contributing
 
-欢迎提交 Issue、文档改进和 Pull Request。开始前请阅读：
+Issues, documentation improvements, and pull requests are welcome. Please read:
 
-- [贡献指南](CONTRIBUTING.md) — 开发、测试和提交规范；
-- [CLA](CLA.md) — 首次贡献需在 PR 评论中签署；仅勾选 PR 模板不算签署；
-- [企业 CLA](CCLA.md) — 公司职务成果使用；
-- [行为准则](CODE_OF_CONDUCT.md)。
+- [Contributing guide](CONTRIBUTING.en.md) — development, testing, and submission conventions;
+- [CLA](CLA.md) — first-time contributors sign it in a PR comment; checking the PR checkbox alone is not a signature;
+- [Corporate CLA](CCLA.md) — for contributions made as part of employment;
+- [Code of Conduct](CODE_OF_CONDUCT.md).
 
-CI 会运行 `npm run typecheck`、`npm test` 和 `npm run desktop:build`。本地提交前也请执行这三条命令。
+CI runs `npm run typecheck`, `npm test`, and `npm run desktop:build`. Run the same three commands locally before submitting.
 
-## 联系与交流
+## Contact
 
 <table>
 <tr>
 <td align="center" width="33%">
-<img src="docs/contact/wechat-personal.png" alt="作者微信二维码" width="260"><br>
-<b>作者微信</b><br>
-<sub>添加时请备注 EchoBench</sub>
+<img src="docs/contact/wechat-personal.png" alt="Author's WeChat QR code" width="260"><br>
+<b>Author's WeChat</b><br>
+<sub>Please mention EchoBench when adding</sub>
 </td>
 <td align="center" width="33%">
-<img src="docs/contact/wechat-official.png" alt="公众号二维码" width="260"><br>
-<b>公众号</b><br>
-<sub>关注获取项目更新与使用文章</sub>
+<img src="docs/contact/wechat-official.png" alt="WeChat Official Account QR code" width="260"><br>
+<b>WeChat Official Account</b><br>
+<sub>Follow for project updates and articles</sub>
 </td>
 <td align="center" width="33%">
 <a href="https://x.com/AiYouyisi"><img src="https://img.shields.io/badge/X-%40AiYouyisi-black?style=flat-square&logo=x&logoColor=white" alt="X (Twitter) @AiYouyisi"></a><br>
 <b>X (Twitter)</b><br>
-<sub>关注获取项目动态</sub>
+<sub>Follow for project news</sub>
 </td>
 </tr>
 </table>
 
-<sub>二维码仅用于项目交流；提交问题前请先阅读 <a href="docs/troubleshooting.md">常见问题</a>。</sub>
+<sub>The QR codes are for project communication. Please read [Troubleshooting](docs/en/troubleshooting.md) before filing an issue.</sub>
 
-## 许可证
+## License
 
-EchoBench 使用 [Apache License 2.0](LICENSE) 授权，允许个人和商业使用、修改和分发；分发时需保留版权声明、许可证文本和 [NOTICE](NOTICE)，并标注修改。
+EchoBench is licensed under the [Apache License 2.0](LICENSE), which permits personal and commercial use, modification, and distribution. Redistributions must retain the copyright notice, the license text, and [NOTICE](NOTICE), and must indicate changes.
 
-Apache-2.0 允许商业使用。第三方依赖继续受其各自许可证约束。
+Apache-2.0 permits commercial use. Third-party dependencies remain subject to their own licenses.
 
-## 致谢
+## Acknowledgements
 
-EchoBench 建立在 Appium、UiAutomator2、XCUITest、scrcpy、React、Vite 和 lucide-react 之上。感谢这些项目的维护者和所有贡献者。
+EchoBench builds on Appium, UiAutomator2, XCUITest, scrcpy, React, Vite, and lucide-react. Thanks to their maintainers and all contributors.

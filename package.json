@@ -23,7 +23,8 @@
     "desktop:build": "npm run build && tsc -p tsconfig.desktop.json",
     "desktop:dev": "npm run desktop:build && electron .",
     "desktop:run": "electron .",
-    "desktop:prepare": "node scripts/prepare-runtime.mjs"
+    "desktop:prepare": "node scripts/prepare-runtime.mjs",
+    "desktop:prepare:go-ios": "node scripts/prepare-go-ios.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "5.0.4",

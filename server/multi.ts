@@ -9,6 +9,7 @@ import { resolveAdbExecutable } from './adb.js';
 import { buildAdbInputArgs, detectAndroidDisplayId, detectAndroidDisplayInfo } from './android-display.js';
 import { detectIosPlatformVersion } from './devices.js';
 import { createIosSessionWithAutoWda, type SigningSelection } from './ios-signing.js';
+import { windowsWda } from './windows-ios.js';
 import { logger } from './logger.js';
 import type { VideoStreamManager } from './video-stream.js';
 import type {
@@ -70,7 +71,7 @@ export class MultiDeviceManager {
     for (const item of selections) unique.set(item.deviceId, item);
     const list = [...unique.values()];
     for (const item of list) {
-      if (item.platform === 'ios' && process.platform !== 'darwin') throw new Error('当前操作系统不支持 iOS 自动化，仅 macOS 支持');
+      if (item.platform === 'ios' && process.platform !== 'darwin' && process.platform !== 'win32') throw new Error('当前操作系统不支持 iOS 自动化，仅 macOS / Windows 支持');
       this.devices.set(item.deviceId, {
         info: item,
         platform: item.platform,
@@ -85,7 +86,7 @@ export class MultiDeviceManager {
       });
     }
     this.startedAt = Date.now();
-    if (list.some((item) => item.platform === 'ios')) await this.deps.ensureAppium();
+    if (list.some((item) => item.platform === 'ios') && process.platform !== 'win32') await this.deps.ensureAppium();
     const usedPorts = new Set<number>();
     let iosIndex = 0;
     for (const item of list) {
@@ -120,6 +121,8 @@ export class MultiDeviceManager {
       if (device.platform === 'android') {
         await this.deps.video.stopAndroid(device.info.deviceId).catch(() => undefined);
         await this.restoreAndroid(device).catch(() => undefined);
+      } else if (process.platform === 'win32') {
+        await windowsWda.stop(device.info.deviceId).catch(() => undefined);
       }
     }));
   }

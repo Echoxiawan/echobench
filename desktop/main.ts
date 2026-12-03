@@ -129,6 +129,9 @@ function serverEnvironment(): NodeJS.ProcessEnv {
   const adbExecutable = process.platform === 'win32' ? 'adb.exe' : 'adb';
   const adbPath = resourcePath('platform-tools', adbExecutable);
   if (existsSync(adbPath)) env.ECHOBENCH_ADB_PATH = adbPath;
+  const goIosExecutable = process.platform === 'win32' ? 'ios.exe' : 'ios';
+  const goIosPath = resourcePath('go-ios', goIosExecutable);
+  if (existsSync(goIosPath)) env.ECHOBENCH_GO_IOS_PATH = goIosPath;
   addCommonToolPaths(env);
   const javaHome = findJavaHome();
   if (javaHome) {

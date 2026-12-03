@@ -706,6 +706,11 @@ const enUS: Record<string, string> = {
   '在手机上打开「设置 → 通用 → VPN 与设备管理」，点击对应的开发者 App 并选择「信任」，然后重试。': 'Go to Settings → General → VPN & Device Management on the iPhone, trust the developer app, and retry.',
   '在当前 Mac 打开 Xcode → Settings → Accounts 登录任意 Apple ID（免费个人账号也可），或导入团队 .p12 证书后重试。': 'Sign in with any Apple ID in Xcode → Settings → Accounts on this Mac (free Apple ID works), or import your team .p12 certificate, then retry.',
   '如设备已通过其他电脑安装过有效 WDA，确认手机已解锁并信任此电脑。': 'If a valid WDA is already installed on the device, unlock the phone and tap Trust This Computer.',
+  '当前操作系统不支持 iOS 自动化，仅 macOS / Windows 支持': 'iOS automation is supported only on macOS and Windows.',
+  'Windows 默认通过内置 go-ios 连接手机已安装的 WDA（需本机已安装 iTunes / Apple 设备驱动，iOS 17+ 需管理员权限建隧道）。': 'On Windows, EchoBench connects to the preinstalled WDA on your iPhone via bundled go-ios (requires iTunes / Apple Devices driver; iOS 17+ requires Administrator privileges for tunnel).',
+  'iOS 真机优先免签复用已装 WDA；未安装或过期时自动使用本机 Xcode 证书重签，模拟器免签名。': 'Physical iOS devices prefer preinstalled WDA and automatically fall back to local Xcode signing when missing or expired; simulators require no signing.',
+  '当前系统不支持': 'Unsupported OS',
+  'iOS（仅 macOS / Windows）': 'iOS (macOS / Windows only)',
 };
 
 export function normalizeLocale(value: string | null | undefined): Locale | null {

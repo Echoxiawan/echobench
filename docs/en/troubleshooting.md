@@ -41,7 +41,12 @@ Click **Logs** and inspect `session` and `xcodebuild` errors. Common causes:
 
    If the certificate for the Team ID is not on this machine, sign in to that team in **Xcode → Settings → Accounts**, select the team in WebDriverAgent's Signing & Capabilities, or enable **Automatic device/signing registration** and retry. `showXcodeLog` is enabled by default, so the full `xcodebuild` output goes to the runtime log.
 4. **Xcode / XCUITest version mismatch**: after upgrading Xcode, if `xcodebuild failed`, compilation errors, or WDA startup failures appear, first test with an iOS Simulator to rule out device issues, then upgrade Appium/XCUITest or switch Xcode versions.
-5. **USB/trust/Developer Mode**: enable Developer Mode, connect while unlocked, and refresh the device list after reconnecting.
+5. **USB/trust/Developer Mode**: enable Developer Mode (iOS 16+), connect while unlocked, and refresh the device list after reconnecting.
+6. **Windows physical iOS devices (iOS 12–18+)**:
+   - Open **Environment Check** and verify **iTunes / Apple driver (`Apple Mobile Device Service`)** and bundled **`go-ios`** are healthy;
+   - Ensure a signed `WebDriverAgentRunner` is installed on the iPhone and trusted in Settings;
+   - For **iOS 12–16**, EchoBench automatically runs `go-ios image auto` to mount the matching DeveloperDiskImage (first connection needs internet access to cache the DDI);
+   - For **iOS 17–18+**, run EchoBench **as Administrator** so `go-ios` can establish the RemoteXPC tunnel via bundled `wintun.dll`.
 
 ```bash
 xcrun xctrace list devices

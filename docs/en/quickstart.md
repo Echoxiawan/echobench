@@ -53,14 +53,14 @@ See [Installation](install.md#environment-check) for the complete checks and man
 Recording is off by default. Explore the page first, then start recording when you are ready.
 
 1. Click **Start recording** at the bottom.
-2. Tap the device mirror. The tap is sent to the device and added to the timeline.
-3. While recording, EchoBench refreshes the iOS UI tree and uses Appium to confirm that the primary locator is unique and inside the tapped control.
-4. If no candidate is reliable, the timeline shows **Locator risk**. Select the step to see why.
-5. The **Target inspector** lists recommended, alternative, and brittle candidates. You can switch the primary locator, click **Revalidate**, copy a selector, or edit the value with the pencil button.
-6. Use the arrow buttons to record swipes in each direction, and the back button to record a back action.
-7. Select a step first, then use **Double tap**, **Long press**, **Pinch out**, or **Pinch in** to record a gesture.
-8. Keyboard input is enabled by default. Tap an input field on the device and type with the computer keyboard, including Chinese input methods. After about 0.3 seconds without typing, the input is merged into one step.
-9. Selecting a swipe step shows its direction, distance, duration, and start/end coordinates in the inspector.
+2. Recording defaults to **Locator first**; for canvas/game/custom-rendered screens, switch to **Relative coordinates** (`0~1` screen ratios) at the bottom.
+3. Tap the device mirror. The tap is sent to the device, added to the timeline, and EchoBench automatically captures the foreground app identifier (`appPackage` / `bundleId`).
+4. While recording, EchoBench refreshes the iOS UI tree and uses Appium to confirm that the primary locator is unique and inside the tapped control.
+5. If no candidate is reliable, the timeline shows **Locator risk**. Select the step to see why.
+6. The **Target inspector** lists recommended, alternative, and brittle candidates. You can switch the primary locator, toggle between locator and relative coordinates (with percentage editing), click **Revalidate**, copy a selector, or edit the value with the pencil button.
+7. Use the arrow buttons or drag directly on the mirror to record swipes (stored as `0~1` relative ratios across screen sizes), and use the back button to record a back action.
+8. Select a step first, then use **Double tap**, **Long press**, **Pinch out**, or **Pinch in** to record a gesture.
+9. Keyboard input is enabled by default. Tap an input field on the device and type with the computer keyboard, including Chinese input methods. After about 0.3 seconds without typing, the input is merged into one step.
 10. Drag steps in the timeline to reorder them. Select a step to edit its label and note in the inspector.
 
 ### Element picking
@@ -85,9 +85,13 @@ The device must already be in the state before that step. Replay does not recons
 
 Replay settings (timeout, retry count, page settle wait, and locator fallback) are in the **Replay policy** section. See [YAML format](yaml.md) for the fields.
 
+- **Headless / no-video toggle**: toggle **Live View** on/off from the top bar during long single-device replays to save CPU and memory.
+- **JSON report export**: click **Export JSON** after a single-device replay to download a structured execution report.
+- **Batch YAML replay**: click **Batch Replay** in the top bar to run YAML suites across multiple Android/iOS devices with unified initial-page resets, per-case JSON persistence, and real-time third-party webhook reporting (see [Batch YAML replay (ZH)](../batch-replay.md) and [Third-party report API (ZH)](../third-party-report-api.md)).
+
 ## Save and export
 
-- Click **Save YAML** to download `app-steps.yaml`.
+- Click **Save YAML** to download `<project>.yaml` (automatically includes `appPackage` / `bundleId`).
 - Expand **Export script** to download WebdriverIO JavaScript, Python, or Java test code.
 - Configure AI globally in **Settings**, then click **AI test case** and enter only the test-case title to export CSV.
 - Use **Environment** in the toolbar to view the **Environment check** results and missing dependencies.

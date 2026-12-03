@@ -70,6 +70,8 @@ export interface SessionConfig {
   mjpegServerPort?: number;
   wdaLocalPort?: number;
   derivedDataPath?: string;
+  /** Windows 平台通过 go-ios 转发的本地 WDA 地址（如 http://127.0.0.1:8100），设置后直连 WDA。 */
+  wdaDirectUrl?: string;
 }
 export interface SessionState { sessionId: string; width: number; height: number; platform: Platform; attached?: boolean; video?: 'android' | 'ios' | 'none'; foregroundApp?: string; foregroundActivity?: string }
 export interface Snapshot { screenshot: string; source: string; width: number; height: number }

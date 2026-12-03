@@ -24,6 +24,8 @@ extraResources:
     to: jre
   - from: resources/platform-tools
     to: platform-tools
+  - from: resources/go-ios
+    to: go-ios
 
 win:
   target: nsis

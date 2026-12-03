@@ -714,6 +714,17 @@ You can show live video without syncing actions, or sync a device without showin
 
 ---
 
+## Batch replay, relative coordinates, and Windows physical iOS
+
+- **Batch YAML replay**: click **Batch Replay** in the top bar to run YAML suites across one or more Android/iOS devices in natural filename order (`1, 2…9, 10`) using **matrix** or **shard** dispatch (strictly one case at a time per device), unified initial-page resets, per-case atomic JSON persistence in a default or custom directory, and asynchronous third-party webhook reporting (with default `packageId`, `platform`, `batchId`, `batchName` metadata).
+- **Headless / no-video mode**: batch replay disables live video by default to save CPU/RAM, while letting you capture a snapshot or toggle a live stream on any device card; single-device replay also provides a **Live View** toggle and **Export JSON** button.
+- **Relative ratio coordinates (`0~1`)**: switch recording between **Locator first** and **Relative coordinates**, or toggle and fine-tune percentage coordinates per step in the inspector for cross-resolution reuse.
+- **Windows physical iOS (iOS 12–18+)**: supported via bundled `go-ios` + `wintun.dll` assuming preinstalled WDA on the iPhone and iTunes / Apple Devices driver on the PC (iOS 12–16 auto-mounts DeveloperDiskImage; iOS 17+ requires Administrator privileges for tunnel creation).
+
+See [Batch YAML replay (ZH)](../batch-replay.md), [Third-party report API (ZH)](../third-party-report-api.md), and [Installation](install.md#windows-1011-physical-ios-devices).
+
+---
+
 ## Element tree and attaching an existing session
 
 These are advanced features. You do not need them for ordinary recording, but they help when a location is visible but has no stable locator, or when you already have an Appium session.

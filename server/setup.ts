@@ -8,7 +8,7 @@ import { brewCommand, commandExists, getSystemInfo } from './system.js';
 
 const execFileAsync = promisify(execFile);
 
-export type InstallId = 'driver-uiautomator2' | 'driver-xcuitest' | 'adb' | 'scrcpy' | 'java' | 'xcode';
+export type InstallId = 'driver-uiautomator2' | 'driver-xcuitest' | 'adb' | 'scrcpy' | 'java' | 'xcode' | 'itunes';
 
 export interface InstallCommand {
   file: string;
@@ -36,18 +36,34 @@ export function buildInstallPlan(id: string, system: SystemInfo, projectRoot = p
     };
   }
   if (id === 'driver-xcuitest') {
-    if (!system.capabilities.ios) return null;
+    if (system.platform !== 'darwin') return null;
     return {
       commands: [{ file: process.execPath, args: [appiumEntry, 'driver', 'install', 'xcuitest@12.18.1'], timeout: 300_000 }],
       manual: 'npm run appium:setup:ios',
     };
   }
   if (id === 'xcode') {
-    if (!system.capabilities.ios) return null;
+    if (system.platform !== 'darwin') return null;
     return {
       commands: [{ file: 'xcode-select', args: ['--install'], timeout: 60_000 }],
       manual: 'xcode-select --install',
       note: '会打开系统安装窗口，完成后回到体检面板点“重新检查”。',
+      needsRestart: true,
+    };
+  }
+  if (id === 'itunes') {
+    if (system.platform !== 'win32') return null;
+    if (system.packageManager === 'winget') {
+      return {
+        commands: [{ file: 'winget', args: ['install', '--id', 'Apple.iTunes', '-e', '--accept-package-agreements', '--accept-source-agreements', '--silent'], timeout: 600_000 }],
+        manual: 'winget install --id Apple.iTunes -e',
+        note: '安装完成后请重启 EchoBench 并重新插拔 iPhone 数据线。',
+        needsRestart: true,
+      };
+    }
+    return {
+      commands: [],
+      manual: '请在 Microsoft Store 安装「Apple 设备」或前往官网安装 iTunes（含 Apple Mobile Device Service 驱动）',
       needsRestart: true,
     };
   }

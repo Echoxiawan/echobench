@@ -1,6 +1,6 @@
 # Installation
 
-EchoBench runs in your browser and keeps its local Node.js service on `127.0.0.1:4710`. Android works on Windows, macOS, and Linux; iOS automation runs only on macOS.
+EchoBench runs in your browser and keeps its local Node.js service on `127.0.0.1:4710`. Android works on Windows, macOS, and Linux; physical iOS devices are supported on both **macOS and Windows** (Windows requires preinstalled WDA on the iPhone and iTunes / Apple Devices driver on the PC), while iOS Simulators run only on macOS.
 
 ## Prerequisites
 
@@ -188,6 +188,28 @@ EchoBench 已启动：http://127.0.0.1:4710
 ```
 
 Keep the PowerShell window open. Open [http://127.0.0.1:4710](http://127.0.0.1:4710) in Chrome or Edge. Appium starts automatically on the first device connection; you do not need a second Appium terminal.
+
+---
+
+## Windows 10/11: Physical iOS Devices
+
+On Windows, EchoBench connects to WebDriverAgent directly via bundled **`go-ios` + `wintun.dll`** (no Xcode or `xcuitest` driver needed), supporting single-device recording/replay, multi-device sync, and batch YAML replay across **iOS 12–18+**.
+
+### Prerequisites (assumed ready by default)
+
+1. **Preinstalled & signed WDA on the iPhone**:
+   - Windows cannot compile WDA from source; install a signed `WebDriverAgentRunner` onto the device beforehand via Mac/Xcode or Sideloadly/AltServer and trust the developer certificate in **Settings → General → VPN & Device Management**.
+   - On iOS 16+, enable **Settings → Privacy & Security → Developer Mode**.
+2. **iTunes or Apple Devices driver on Windows**:
+   - Install **Apple Devices** from the Microsoft Store or the official **iTunes** desktop installer so `Apple Mobile Device Service` is running.
+   - EchoBench's **Environment Check** automatically detects `iTunes / Apple driver (iOS)` and bundled `go-ios`, with one-click `winget` installation when missing.
+3. **iOS version differences**:
+   - **iOS 12–16 (legacy & older versions)**: No tunnel or administrator privilege required; EchoBench automatically runs `go-ios image auto` to mount the matching DeveloperDiskImage (DDI) and falls back to legacy WDA endpoints (`/window/size`, `/wda/tap/0`) when needed.
+   - **iOS 17–18+**: `wintun.dll` is bundled in `resources/go-ios/` with the Windows installer; run EchoBench **as Administrator** so `go-ios` can establish the RemoteXPC tunnel.
+4. **Running from source on Windows**:
+   - Run `npm run desktop:prepare:go-ios` once to download `ios.exe` and `wintun.dll` into `resources/go-ios/`.
+
+> Note: Windows supports **physical iOS devices only**; iOS Simulators require macOS.
 
 ---
 

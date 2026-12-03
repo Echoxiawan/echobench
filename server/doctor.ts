@@ -7,6 +7,7 @@ import type { DoctorCheck, DoctorReport, PackageManager } from '../src/types.js'
 import { resolveAdbExecutable } from './adb.js';
 import { detectPackageManager, systemInfoForPlatform } from './system.js';
 import { findScrcpyServer } from './video-stream.js';
+import { detectWindowsItunes, resolveGoIosExecutable, resolveWintunDll } from './windows-ios.js';
 
 const execFileAsync = promisify(execFile);
 const MIN_NODE = '22.12.0';
@@ -63,7 +64,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorReport> {
         ? { status: 'ok', detail: driver }
         : { status: 'warn', detail: driverError || '未检测到 uiautomator2', fix: '点击安装，或执行 npm run appium:setup:android' };
     }, { required: true, installable: true }),
-    ...(system.capabilities.ios ? [
+    ...(platform === 'darwin' ? [
       safeCheck('driver-xcuitest', 'XCUITest 驱动', async () => {
         const driver = installedDrivers.find((item) => item.startsWith('xcuitest@'));
         return driver
@@ -133,7 +134,7 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorReport> {
       if (!first) return { status: 'warn', detail: 'java 无输出', fix: installHint(platform, 'java', packageManager) };
       return { status: 'ok', detail: `${first}${env.JAVA_HOME ? `；JAVA_HOME=${env.JAVA_HOME}` : ''}` };
     }, { required: true, installable: true }),
-    ...(system.capabilities.ios ? [
+    ...(platform === 'darwin' ? [
       safeCheck('xcode', 'Xcode / iOS', async () => {
         let path = '';
         try { path = (await exec('xcode-select', ['-p'], 3_000)).stdout.trim(); }
@@ -142,6 +143,31 @@ export async function runDoctor(deps: DoctorDeps = {}): Promise<DoctorReport> {
         const booted = (simulators.match(/\(Booted\)/g) ?? []).length;
         return { status: path ? 'ok' : 'warn', detail: path ? `${path}；已启动模拟器 ${booted} 个` : '未找到 Xcode 命令行工具', fix: path ? undefined : '点击安装命令行工具，或在 App Store 安装完整 Xcode' };
       }, { required: true, installable: true }),
+    ] : []),
+    ...(platform === 'win32' ? [
+      safeCheck('itunes', 'iTunes / Apple 驱动（iOS 真机）', async () => {
+        const result = await detectWindowsItunes({ exec, env });
+        return { status: result.status, detail: result.detail, fix: result.fix };
+      }, { required: false, installable: true }),
+      safeCheck('go-ios', '内置 go-ios（Windows iOS 桥接）', async () => {
+        const goIos = resolveGoIosExecutable({ env, platform, appRoot: projectRoot });
+        const bundled = goIos !== 'ios.exe' && goIos !== 'ios';
+        const wintun = resolveWintunDll(goIos, env);
+        try {
+          const result = await exec(goIos, ['version'], 3_000);
+          const first = `${result.stdout}\n${result.stderr}`.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? 'go-ios';
+          return {
+            status: 'ok',
+            detail: `${first}${bundled ? '；已内置' : ''}${wintun ? '；已就绪 wintun.dll' : '；未检测到 wintun.dll（iOS 17+ 隧道需要）'}`,
+          };
+        } catch (cause) {
+          return {
+            status: 'warn',
+            detail: bundled ? `内置 go-ios 无法运行：${message(cause)}` : '未检测到 go-ios（仅 Windows 连接 iOS 真机时需要）',
+            fix: '桌面安装包默认已内置 go-ios；源码运行可执行 npm run desktop:prepare:go-ios 或安装 go-ios',
+          };
+        }
+      }, { required: false }),
     ] : []),
   ]);
 

@@ -14,7 +14,7 @@ export function systemInfoForPlatform(platform: NodeJS.Platform, packageManager:
   return {
     platform,
     osName: platform === 'darwin' ? 'macOS' : platform === 'win32' ? 'Windows' : platform === 'linux' ? 'Linux' : platform,
-    capabilities: { android: true, ios: platform === 'darwin' },
+    capabilities: { android: true, ios: platform === 'darwin' || platform === 'win32' },
     packageManager,
   };
 }

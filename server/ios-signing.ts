@@ -277,6 +277,7 @@ async function readProfiles(): Promise<ProfileSummary[]> {
 }
 
 import { isIosSimulator } from './devices.js';
+import { windowsWda } from './windows-ios.js';
 import type { SessionConfig, SessionState } from '../src/types.js';
 
 export interface AutoIosWdaDeps {
@@ -288,9 +289,10 @@ export interface AutoIosWdaDeps {
 
 /**
  * 统一的 iOS 连接自适应策略（同时覆盖单设备、多端同步与批量回放）：
- * 1. 模拟器：免真机签名直接建立会话；
- * 2. 真机已预装 WDA：优先 usePreinstalledWDA 直接拉起（换新电脑无 Apple ID 也能连）；
- * 3. 真机未装 WDA 或预装 WDA 过期失效：自动选择本机最佳证书 + 唯一 WDA Bundle ID 重新编译签名安装。
+ * 0. Windows 平台：通过内置 go-ios 拉起手机已装 WDA 并转发 8100/9100，直连 WDA；
+ * 1. macOS 模拟器：免真机签名直接建立会话；
+ * 2. macOS 真机已预装 WDA：优先 usePreinstalledWDA 直接拉起（换新电脑无 Apple ID 也能连）；
+ * 3. macOS 真机未装 WDA 或预装 WDA 过期失效：自动选择本机最佳证书 + 唯一 WDA Bundle ID 重新编译签名安装。
  */
 export async function createIosSessionWithAutoWda(
   baseConfig: SessionConfig,
@@ -301,6 +303,36 @@ export async function createIosSessionWithAutoWda(
   const checkWda = deps.detectInstalledWda ?? detectInstalledWda;
   const checkSigning = deps.detectSigning ?? detectIosSigning;
   const log = deps.log ?? (() => undefined);
+
+  if (process.platform === 'win32') {
+    const localWdaPort = baseConfig.wdaLocalPort ?? 8100;
+    const localMjpegPort = baseConfig.mjpegServerPort ?? 9100;
+    const handle = await windowsWda.start({
+      udid: baseConfig.deviceId,
+      localWdaPort,
+      localMjpegPort,
+      wdaBundleId: baseConfig.wdaBundleId,
+      platformVersion: baseConfig.platformVersion,
+    });
+    try {
+      log('info', 'Windows 已拉起真机 WDA，直连 WDA 创建会话', {
+        deviceId: baseConfig.deviceId,
+        wdaUrl: handle.wdaUrl,
+        mjpegServerPort: handle.localMjpegPort,
+        wdaBundleId: handle.bundleId,
+      });
+      return await createSession({
+        ...baseConfig,
+        wdaDirectUrl: handle.wdaUrl,
+        wdaLocalPort: handle.localWdaPort,
+        mjpegServerPort: handle.localMjpegPort,
+        wdaBundleId: handle.bundleId,
+      });
+    } catch (cause) {
+      await windowsWda.stop(baseConfig.deviceId);
+      throw cause;
+    }
+  }
 
   if (await checkSim(baseConfig.deviceId)) {
     log('info', '检测到 iOS 模拟器，免真机签名直接启动 WDA', { deviceId: baseConfig.deviceId });

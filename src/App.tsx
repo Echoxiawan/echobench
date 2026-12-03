@@ -1478,7 +1478,7 @@ export function App() {
     <section className="workspace" style={{ '--steps-width': `${layout.steps}px`, '--inspector-width': `${layout.inspector}px` } as unknown as React.CSSProperties}>
       <aside className="device-panel panel">
         <PanelTitle index="01" title={t('设备与应用')} icon={<Smartphone />} />
-        <div className="platform-switch"><button className={config.platform === 'android' ? 'active' : ''} onClick={() => setConfig((old) => ({ ...old, platform: 'android', deviceId: devices.find((d) => d.platform === 'android' && d.status === 'device')?.id ?? old.deviceId }))}>ANDROID</button><button className={config.platform === 'ios' ? 'active' : ''} disabled={!iosSupported} title={iosSupported ? undefined : t('当前操作系统不支持 iOS 自动化，仅 macOS 支持')} onClick={() => setConfig((old) => ({ ...old, platform: 'ios', deviceId: devices.find((d) => d.platform === 'ios' && d.status === 'device')?.id ?? old.deviceId, xcodeSigningId: old.xcodeSigningId || 'Apple Development' }))}>iOS</button></div>
+        <div className="platform-switch"><button className={config.platform === 'android' ? 'active' : ''} onClick={() => setConfig((old) => ({ ...old, platform: 'android', deviceId: devices.find((d) => d.platform === 'android' && d.status === 'device')?.id ?? old.deviceId }))}>ANDROID</button><button className={config.platform === 'ios' ? 'active' : ''} disabled={!iosSupported} title={iosSupported ? undefined : t('当前操作系统不支持 iOS 自动化，仅 macOS / Windows 支持')} onClick={() => setConfig((old) => ({ ...old, platform: 'ios', deviceId: devices.find((d) => d.platform === 'ios' && d.status === 'device')?.id ?? old.deviceId, xcodeSigningId: old.xcodeSigningId || 'Apple Development' }))}>iOS</button></div>
         {system && !system.capabilities.ios && <p className="platform-warning">{t('当前系统为 {os}，仅支持 Android 自动化；iOS 相关功能已禁用。', { os: system.osName })}</p>}
         <label>{t('设备')}<select value={config.deviceId} onChange={(e) => setConfig({ ...config, deviceId: e.target.value })}><option value="">{t('选择或输入 UDID')}</option>{filteredDevices.map((d) => <option key={d.id} value={d.id} disabled={d.status !== 'device'}>{d.name} · {d.status}</option>)}</select></label>
         <div className="device-scan-meta">
@@ -1502,7 +1502,9 @@ export function App() {
               <label>{t('签名身份')}<input value={config.xcodeSigningId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, xcodeSigningId: e.target.value })} placeholder="Apple Development" /></label>
               <label>{t('WDA BUNDLE ID')}<input value={config.wdaBundleId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, wdaBundleId: e.target.value })} placeholder="com.example.WebDriverAgentRunner" /></label>
               <label className="switch inline-switch" title={t('允许 Xcode 自动注册设备并更新签名')}><input type="checkbox" checked={Boolean(config.allowProvisioning)} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, allowProvisioning: e.target.checked })} />{t('自动注册设备/签名')}</label>
-              <p className="hint">{t('iOS 真机必须填写 Team ID，并在 Xcode 登录对应 Apple 账号；模拟器可以留空。')}</p>
+              <p className="hint">{system?.platform === 'win32'
+                ? t('Windows 默认通过内置 go-ios 连接手机已安装的 WDA（需本机已安装 iTunes / Apple 设备驱动，iOS 17+ 需管理员权限建隧道）。')
+                : t('iOS 真机优先免签复用已装 WDA；未安装或过期时自动使用本机 Xcode 证书重签，模拟器免签名。')}</p>
             </>}
           </div>
         </details>
@@ -2375,7 +2377,7 @@ function MultiWorkspace({ onClose, onSessionReleased }: { onClose: () => void; o
               <input type="checkbox" checked={selected.includes(device.id)} disabled={!usable} onChange={() => toggleSelected(device.id)} />
               <span className={`multi-platform ${device.platform}`}>{device.platform === 'ios' ? 'iOS' : 'Android'}</span>
               <span className="multi-device-name"><b>{device.name}</b><small>{device.id}</small></span>
-              <em className={usable ? 'online' : 'offline'}>{usable ? t('在线') : device.platform === 'ios' && !iosSupported ? t('仅 macOS 支持') : device.simulator ? t('未启动') : device.status}</em>
+              <em className={usable ? 'online' : 'offline'}>{usable ? t('在线') : device.platform === 'ios' && !iosSupported ? t('当前系统不支持') : device.simulator ? t('未启动') : device.status}</em>
             </label>;
           })}
           {devices.length === 0 && <div className="multi-empty">{t('没有发现设备，请先连接手机或模拟器。')}</div>}
@@ -2574,7 +2576,7 @@ function AttachDialog(props: {
         <label>Appium Server URL<input value={props.url} onChange={(event) => props.onUrl(event.target.value)} placeholder="http://127.0.0.1:4723" spellCheck={false} autoComplete="off" /></label>
         <label>{t('Session ID')}<input value={props.sessionId} onChange={(event) => props.onSessionId(event.target.value)} placeholder={t('粘贴 Appium 会话 ID')} spellCheck={false} autoComplete="off" /></label>
         <p className="ai-hint">{t('Session ID 由创建该会话的客户端返回，也可在 Appium Server 日志中查看。只想自己开始测试时不必附加，直接新建会话即可。')}</p>
-        <label>{t('平台')}<select value={props.platform} onChange={(event) => props.onPlatform(event.target.value as Platform)}><option value="android">Android</option><option value="ios" disabled={!props.iosSupported}>{t('iOS（仅 macOS）')}</option></select></label>
+        <label>{t('平台')}<select value={props.platform} onChange={(event) => props.onPlatform(event.target.value as Platform)}><option value="android">Android</option><option value="ios" disabled={!props.iosSupported}>{props.iosSupported ? 'iOS' : t('iOS（仅 macOS / Windows）')}</option></select></label>
         <label>{props.platform === 'android' ? t('设备 UDID（可选，用于启动实时画面）') : t('设备 UDID（可选）')}<input value={props.deviceId} onChange={(event) => props.onDeviceId(event.target.value)} placeholder={props.platform === 'android' ? t('adb devices 中的序列号') : 'iPhone UDID'} spellCheck={false} autoComplete="off" /></label>
         {props.platform === 'ios' && <label>{t('WDA MJPEG 端口（可选）')}<input value={props.mjpegPort} onChange={(event) => props.onMjpegPort(event.target.value)} placeholder={t('例如 9100；留空则使用静态截图')} inputMode="numeric" /></label>}
         {props.error && <p className="ai-error">{props.error}</p>}

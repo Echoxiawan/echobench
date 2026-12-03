@@ -109,6 +109,10 @@ jobs:
       - name: Bundle Android Platform-Tools
         run: node scripts/prepare-platform-tools.mjs
 
+      - name: Bundle go-ios and Wintun (Windows iOS)
+        if: runner.os == 'Windows'
+        run: node scripts/prepare-go-ios.mjs
+
       - name: Bundle JRE
         run: npm run desktop:prepare
 

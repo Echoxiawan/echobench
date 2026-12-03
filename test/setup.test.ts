@@ -8,7 +8,7 @@ test('按操作系统生成对应安装方案', () => {
   const win = systemInfoForPlatform('win32', 'winget');
   const linux = systemInfoForPlatform('linux', 'apt');
   assert.equal(mac.capabilities.ios, true);
-  assert.equal(win.capabilities.ios, false);
+  assert.equal(win.capabilities.ios, true);
   assert.equal(linux.capabilities.ios, false);
 
   const macAdb = buildInstallPlan('adb', mac);
@@ -24,6 +24,10 @@ test('按操作系统生成对应安装方案', () => {
   assert.match(xcode?.commands[0].args.join(' ') ?? '', /--install/);
   assert.equal(buildInstallPlan('xcode', win), null);
   assert.equal(buildInstallPlan('driver-xcuitest', win), null);
+  const winItunes = buildInstallPlan('itunes', win);
+  assert.equal(winItunes?.commands[0].file, 'winget');
+  assert.match(winItunes?.commands[0].args.join(' ') ?? '', /Apple\.iTunes/);
+  assert.equal(buildInstallPlan('itunes', mac), null);
 });
 
 test('驱动安装使用项目内置 Appium', () => {

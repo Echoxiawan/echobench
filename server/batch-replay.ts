@@ -12,6 +12,7 @@ import { resolveAdbExecutable } from './adb.js';
 import { buildAdbInputArgs, detectAndroidDisplayId } from './android-display.js';
 import { detectIosPlatformVersion } from './devices.js';
 import { createIosSessionWithAutoWda, type SigningSelection } from './ios-signing.js';
+import { windowsWda } from './windows-ios.js';
 import { logger } from './logger.js';
 import type { VideoStreamManager } from './video-stream.js';
 import type {
@@ -279,8 +280,8 @@ export class BatchReplayManager {
     if (request.platform !== 'android' && request.platform !== 'ios') {
       throw new Error('请选择有效的批量回放目标平台');
     }
-    if (request.platform === 'ios' && process.platform !== 'darwin' && !this.deps.createDriver) {
-      throw new Error('当前操作系统不支持 iOS 自动化，仅 macOS 支持');
+    if (request.platform === 'ios' && process.platform !== 'darwin' && process.platform !== 'win32' && !this.deps.createDriver) {
+      throw new Error('当前操作系统不支持 iOS 自动化，仅 macOS / Windows 支持');
     }
     const dispatchMode: BatchDispatchMode = request.dispatchMode === 'shard' ? 'shard' : 'matrix';
 
@@ -507,7 +508,7 @@ export class BatchReplayManager {
     });
 
     try {
-      if (!this.deps.createDriver) {
+      if (!this.deps.createDriver && !(run.platform === 'ios' && process.platform === 'win32')) {
         await this.deps.ensureAppium();
       }
       const usedPorts = new Set<number>();
@@ -1132,6 +1133,9 @@ export class BatchReplayManager {
     if (device.selection.platform === 'android' && device.stayOnBackup && !this.deps.createDriver) {
       await this.adbExecFn()(device.selection.deviceId, ['shell', 'settings', 'put', 'global', 'stay_on_while_plugged_in', device.stayOnBackup], 5000).catch(() => undefined);
       device.stayOnBackup = undefined;
+    }
+    if (device.selection.platform === 'ios' && process.platform === 'win32' && !this.deps.createDriver) {
+      await windowsWda.stop(device.selection.deviceId).catch(() => undefined);
     }
     void run;
   }

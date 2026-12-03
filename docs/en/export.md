@@ -9,7 +9,11 @@ npm run appium
 
 > All three scripts write device capabilities, input values, and assertions to plaintext files. Move passwords, tokens, and other secrets to environment variables or a secret manager before committing exported code.
 
-Exports are deterministic: each target contains only the locator you selected (or the coordinate when no locator exists). Candidate locators, bounds, verification timestamps, warnings, candidate fallback, and coordinate fallback are not exported. Assertions include an explicit wait condition and match mode. Replay and debug the flow in EchoBench first, then export the script or YAML.
+Exports are deterministic:
+- In locator mode, only the selected locator is kept; candidate locators, bounds, verification timestamps, warnings, candidate fallback, and coordinate fallback are removed.
+- Steps explicitly switched to **relative coordinate mode (`target.mode: coordinate`)** or without a locator export cross-resolution relative ratio coordinates (`xRatio / yRatio` in `0~1`).
+- Swipe steps with `startRatio / endRatio` scale automatically to the target device's runtime screen size.
+- Assertions include an explicit wait condition and match mode. Replay and debug the flow in EchoBench first, then export the script or YAML.
 
 ## JavaScript (WebdriverIO)
 

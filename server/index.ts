@@ -19,6 +19,7 @@ import { generateJavaScript, parseScript, stringifyExportScript, validateScript 
 import { runDoctor } from './doctor.js';
 import { applySimulatorStates, detectIosPlatformVersion, parseAdbDevices, parseSimctlStates, parseXctraceDevices } from './devices.js';
 import { createIosSessionWithAutoWda, detectIosSigning, resolveXcodeDeveloperDir } from './ios-signing.js';
+import { listWindowsIosDevices, windowsWda } from './windows-ios.js';
 import { formatLogEntry, logger } from './logger.js';
 import { BatchReplayManager, defaultBatchReportDir, resolveReportDir } from './batch-replay.js';
 import { MultiDeviceManager } from './multi.js';
@@ -157,7 +158,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     if (!appiumUrl) throw new Error('请填写 Appium Server URL');
     if (!sessionId) throw new Error('请填写 Session ID');
     if (input.platform !== 'android' && input.platform !== 'ios') throw new Error('请选择设备平台');
-    if (input.platform === 'ios' && process.platform !== 'darwin') throw new Error('当前操作系统不支持 iOS 自动化，仅 macOS 支持');
+    if (input.platform === 'ios' && process.platform !== 'darwin' && process.platform !== 'win32') throw new Error('当前操作系统不支持 iOS 自动化，仅 macOS / Windows 支持');
     let parsed: URL;
     try { parsed = new URL(appiumUrl); } catch { throw new Error('Appium Server URL 不是合法地址'); }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('Appium Server URL 只支持 http/https');
@@ -184,13 +185,16 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   if (method === 'POST' && path === '/api/server/start') { await startAppium(); return sendJson(response, 200, { ok: true }); }
   if (method === 'POST' && path === '/api/session') {
     const config = await readBody<SessionConfig>(request);
-    if (config.platform === 'ios' && process.platform !== 'darwin') {
-      throw new Error('当前操作系统不支持 iOS 自动化，仅 macOS 支持');
+    if (config.platform === 'ios' && process.platform !== 'darwin' && process.platform !== 'win32') {
+      throw new Error('当前操作系统不支持 iOS 自动化，仅 macOS / Windows 支持');
     }
     const environmentReport = await runDoctor();
     const environmentError = connectionEnvironmentError(environmentReport, config.platform);
     if (environmentError) throw new Error(environmentError);
-    await startAppium();
+    // Windows 下 iOS 真机直连 go-ios 转发的 WDA，无需启动 Appium；macOS iOS 与全平台 Android 正常拉起 Appium。
+    if (!(config.platform === 'ios' && process.platform === 'win32')) {
+      await startAppium();
+    }
     logger.info('session', '创建 Appium 会话', {
       platform: config.platform,
       deviceId: config.deviceId,
@@ -701,6 +705,10 @@ async function listDevices(): Promise<Device[]> {
         .catch(() => new Map<string, 'device' | 'offline'>());
       devices.push(...applySimulatorStates(parsed, simulatorStates));
     } catch { /* 未配置 Xcode 时不影响 Android。 */ }
+  } else if (process.platform === 'win32') {
+    try {
+      devices.push(...await listWindowsIosDevices());
+    } catch { /* 未安装 iTunes / go-ios 时不影响 Android。 */ }
   }
   return devices;
 }
@@ -1015,6 +1023,7 @@ async function shutdown(): Promise<void> {
   try { await mutateSession(releaseSessionResources); } catch { /* 退出时忽略已失效会话。 */ }
   try { await multi.stop(); } catch { /* 退出时忽略已失效会话。 */ }
   try { await batch.stop(); } catch { /* 退出时忽略已失效会话。 */ }
+  try { await windowsWda.stopAll(); } catch { /* 退出时忽略已停止的 WDA 通道。 */ }
   if (appiumProcess) await terminateChild(appiumProcess);
   if (adbServer.isolated) await run(resolveAdbExecutable(), ['kill-server']).catch(() => undefined);
   await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -1027,6 +1036,9 @@ async function releaseSessionResources(): Promise<void> {
     else await client.closeSession();
   } finally {
     if (usesAdbAndroid()) await restoreAndroidDevice(activeConfig!.deviceId);
+    if (process.platform === 'win32' && activeConfig?.platform === 'ios' && activeConfig.deviceId) {
+      await windowsWda.stop(activeConfig.deviceId).catch(() => undefined);
+    }
     attachedSession = false;
     attachedVideo = 'none';
     attachedMjpegPort = undefined;

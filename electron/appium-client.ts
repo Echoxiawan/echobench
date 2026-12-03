@@ -18,6 +18,7 @@ export class AppiumClient {
   private lastActionAt = 0;
   private generation = 0;
   private currentDisplayId: number | null = null;
+  private wdaDirect = false;
   private baseUrl: string;
   private readonly defaultBaseUrl: string;
   constructor(baseUrl = 'http://127.0.0.1:4723') {
@@ -26,45 +27,63 @@ export class AppiumClient {
   }
 
   async createSession(config: SessionConfig): Promise<SessionState> {
-    // 附加外部会话会改写 baseUrl；新建自有会话时回到本机默认 Appium。
-    this.baseUrl = this.defaultBaseUrl;
+    // 附加外部会话或 Windows 直连 WDA 会改写 baseUrl；新建自有会话时按配置重置。
+    this.wdaDirect = Boolean(config.platform === 'ios' && config.wdaDirectUrl?.trim());
+    this.baseUrl = this.wdaDirect ? config.wdaDirectUrl!.trim().replace(/\/+$/, '') : this.defaultBaseUrl;
     const android = config.platform === 'android';
-    const alwaysMatch: Record<string, unknown> = {
-      platformName: android ? 'Android' : 'iOS',
-      'appium:automationName': android ? 'UiAutomator2' : 'XCUITest',
-      'appium:udid': config.deviceId,
-      'appium:newCommandTimeout': 3600,
-      'appium:noReset': true,
-    };
-    if (config.app) alwaysMatch['appium:app'] = config.app;
-    if (android && config.packageName) alwaysMatch['appium:appPackage'] = config.packageName;
-    if (android && config.activity) alwaysMatch['appium:appActivity'] = config.activity;
-    if (android && config.systemPort) alwaysMatch['appium:systemPort'] = config.systemPort;
-    if (android && config.mjpegServerPort) alwaysMatch['appium:mjpegServerPort'] = config.mjpegServerPort;
-    if (!android && config.bundleId) alwaysMatch['appium:bundleId'] = config.bundleId;
-    if (!android) {
-      if (config.platformVersion) alwaysMatch['appium:platformVersion'] = config.platformVersion;
-      alwaysMatch['appium:mjpegServerPort'] = config.mjpegServerPort ?? 9100;
-      alwaysMatch['appium:showXcodeLog'] = true;
-      alwaysMatch['appium:wdaLaunchTimeout'] = 120_000;
-      alwaysMatch['appium:wdaStartupRetries'] = 3;
-      alwaysMatch['appium:wdaStartupRetryInterval'] = 10_000;
-      alwaysMatch['appium:useNewWDA'] = false;
-      if (config.usePreinstalledWDA) alwaysMatch['appium:usePreinstalledWDA'] = true;
-      if (config.xcodeOrgId) alwaysMatch['appium:xcodeOrgId'] = config.xcodeOrgId;
-      if (config.xcodeOrgId) alwaysMatch['appium:xcodeSigningId'] = config.xcodeSigningId || 'Apple Development';
-      if (config.wdaBundleId) alwaysMatch['appium:updatedWDABundleId'] = config.wdaBundleId;
-      if (config.wdaLocalPort) alwaysMatch['appium:wdaLocalPort'] = config.wdaLocalPort;
-      if (config.derivedDataPath) alwaysMatch['appium:derivedDataPath'] = config.derivedDataPath;
-      if (config.allowProvisioning) {
-        alwaysMatch['appium:allowProvisioningUpdates'] = true;
-        alwaysMatch['appium:allowProvisioningDeviceRegistration'] = true;
+    let value: { sessionId?: string; capabilities?: unknown };
+    if (this.wdaDirect) {
+      const alwaysMatch: Record<string, unknown> = {};
+      if (config.bundleId) alwaysMatch.bundleId = config.bundleId;
+      value = await this.request<{ sessionId?: string; capabilities?: unknown }>(
+        'POST',
+        '/session',
+        { capabilities: { alwaysMatch, firstMatch: [{}] } },
+        60_000,
+      );
+    } else {
+      const alwaysMatch: Record<string, unknown> = {
+        platformName: android ? 'Android' : 'iOS',
+        'appium:automationName': android ? 'UiAutomator2' : 'XCUITest',
+        'appium:udid': config.deviceId,
+        'appium:newCommandTimeout': 3600,
+        'appium:noReset': true,
+      };
+      if (config.app) alwaysMatch['appium:app'] = config.app;
+      if (android && config.packageName) alwaysMatch['appium:appPackage'] = config.packageName;
+      if (android && config.activity) alwaysMatch['appium:appActivity'] = config.activity;
+      if (android && config.systemPort) alwaysMatch['appium:systemPort'] = config.systemPort;
+      if (android && config.mjpegServerPort) alwaysMatch['appium:mjpegServerPort'] = config.mjpegServerPort;
+      if (!android && config.bundleId) alwaysMatch['appium:bundleId'] = config.bundleId;
+      if (!android) {
+        if (config.platformVersion) alwaysMatch['appium:platformVersion'] = config.platformVersion;
+        alwaysMatch['appium:mjpegServerPort'] = config.mjpegServerPort ?? 9100;
+        alwaysMatch['appium:showXcodeLog'] = true;
+        alwaysMatch['appium:wdaLaunchTimeout'] = 120_000;
+        alwaysMatch['appium:wdaStartupRetries'] = 3;
+        alwaysMatch['appium:wdaStartupRetryInterval'] = 10_000;
+        alwaysMatch['appium:useNewWDA'] = false;
+        if (config.usePreinstalledWDA) alwaysMatch['appium:usePreinstalledWDA'] = true;
+        if (config.xcodeOrgId) alwaysMatch['appium:xcodeOrgId'] = config.xcodeOrgId;
+        if (config.xcodeOrgId) alwaysMatch['appium:xcodeSigningId'] = config.xcodeSigningId || 'Apple Development';
+        if (config.wdaBundleId) alwaysMatch['appium:updatedWDABundleId'] = config.wdaBundleId;
+        if (config.wdaLocalPort) alwaysMatch['appium:wdaLocalPort'] = config.wdaLocalPort;
+        if (config.derivedDataPath) alwaysMatch['appium:derivedDataPath'] = config.derivedDataPath;
+        if (config.allowProvisioning) {
+          alwaysMatch['appium:allowProvisioningUpdates'] = true;
+          alwaysMatch['appium:allowProvisioningDeviceRegistration'] = true;
+        }
       }
+      value = await this.request<{ sessionId?: string; capabilities?: unknown }>('POST', '/session', { capabilities: { alwaysMatch, firstMatch: [{}] } }, 180_000);
     }
-    const value = await this.request<{ sessionId?: string; capabilities?: unknown }>('POST', '/session', { capabilities: { alwaysMatch, firstMatch: [{}] } }, 180_000);
     const sessionId = value.sessionId;
-    if (!sessionId) throw new Error('Appium 未返回会话 ID');
-    const rect = await this.request<Rect>('GET', `/session/${sessionId}/window/rect`);
+    if (!sessionId) throw new Error(this.wdaDirect ? 'WDA 未返回会话 ID' : 'Appium 未返回会话 ID');
+    const rect = await this.request<Rect>('GET', `/session/${sessionId}/window/rect`).catch(async (cause) => {
+      // 兼容 iOS 12/13 等旧版 WDA：部分版本只实现了 /window/size。
+      if (!this.wdaDirect) throw cause;
+      const size = await this.request<{ width: number; height: number }>('GET', `/session/${sessionId}/window/size`);
+      return { x: 0, y: 0, width: size.width, height: size.height };
+    });
     this.session = { sessionId, width: rect.width, height: rect.height, platform: config.platform };
     this.currentDisplayId = null;
     if (android) {
@@ -87,7 +106,7 @@ export class AppiumClient {
           snapshotMaxDepth: 30,
           pageSourceExcludedAttributes: 'enabled,accessible,index,processId,bundleId',
         },
-      });
+      }).catch(() => undefined);
     }
     if (!config.multiDevice && !config.skipSourceCache) await this.startSourceCache();
     return this.session;
@@ -302,8 +321,13 @@ export class AppiumClient {
 
   async terminateApp(appId: string): Promise<boolean> {
     const session = this.requireSession();
-    const args = session.platform === 'android' ? [{ appId }] : [{ bundleId: appId }];
     try {
+      if (this.wdaDirect) {
+        const result = await this.request<unknown>('POST', this.path('/wda/apps/terminate'), { bundleId: appId }, 15_000);
+        this.markAction();
+        return Boolean(result);
+      }
+      const args = session.platform === 'android' ? [{ appId }] : [{ bundleId: appId }];
       const result = await this.request<unknown>('POST', this.path('/execute/sync'), { script: 'mobile: terminateApp', args }, 15_000);
       this.markAction();
       return Boolean(result);
@@ -314,6 +338,11 @@ export class AppiumClient {
 
   async activateApp(appId: string): Promise<void> {
     const session = this.requireSession();
+    if (this.wdaDirect) {
+      await this.request('POST', this.path('/wda/apps/activate'), { bundleId: appId }, 15_000);
+      this.markAction();
+      return;
+    }
     const args = session.platform === 'android' ? [{ appId }] : [{ bundleId: appId }];
     await this.executeScript('mobile: activateApp', args);
     this.markAction();
@@ -329,6 +358,11 @@ export class AppiumClient {
 
   async openDeepLink(url: string, appId?: string): Promise<void> {
     const session = this.requireSession();
+    if (this.wdaDirect) {
+      await this.request('POST', this.path('/url'), { url }, 15_000);
+      this.markAction();
+      return;
+    }
     if (session.platform === 'android') {
       await this.executeScript('mobile: deepLink', [appId ? { url, package: appId } : { url }]);
     } else {
@@ -399,7 +433,11 @@ export class AppiumClient {
       return;
     }
     const point = await this.centerFor(target, elementId);
-    await this.executeScript('mobile: doubleTap', [point]);
+    if (this.wdaDirect) {
+      await this.request('POST', this.path('/wda/doubleTap'), point);
+    } else {
+      await this.executeScript('mobile: doubleTap', [point]);
+    }
     this.markAction();
   }
 
@@ -413,7 +451,12 @@ export class AppiumClient {
       return;
     }
     const point = await this.centerFor(target, elementId);
-    await this.executeScript('mobile: touchAndHold', [{ ...point, duration: Math.max(0.5, duration / 1000) }]);
+    const payload = { ...point, duration: Math.max(0.5, duration / 1000) };
+    if (this.wdaDirect) {
+      await this.request('POST', this.path('/wda/touchAndHold'), payload);
+    } else {
+      await this.executeScript('mobile: touchAndHold', [payload]);
+    }
     this.markAction();
   }
 
@@ -429,7 +472,11 @@ export class AppiumClient {
     }
     if (elementId) {
       const pinchScale = direction === 'out' ? Math.max(1.2, scale) : Math.min(0.8, scale);
-      await this.executeScript('mobile: pinch', [{ elementId, scale: pinchScale, velocity: 1.0 }]);
+      if (this.wdaDirect) {
+        await this.request('POST', this.path(`/wda/element/${elementId}/pinch`), { scale: pinchScale, velocity: 1.0 });
+      } else {
+        await this.executeScript('mobile: pinch', [{ elementId, scale: pinchScale, velocity: 1.0 }]);
+      }
       this.markAction();
       return;
     }
@@ -453,7 +500,9 @@ export class AppiumClient {
       } catch { return null; }
     }
     try {
-      const info = await this.request<{ bundleId?: string }>('POST', this.path('/execute/sync'), { script: 'mobile: activeAppInfo', args: [] });
+      const info = this.wdaDirect
+        ? await this.request<{ bundleId?: string }>('GET', this.path('/wda/activeAppInfo'))
+        : await this.request<{ bundleId?: string }>('POST', this.path('/execute/sync'), { script: 'mobile: activeAppInfo', args: [] });
       return info?.bundleId ?? null;
     } catch { return null; }
   }
@@ -498,7 +547,7 @@ export class AppiumClient {
       } catch { /* 某些自定义输入框不支持 setValue，继续尝试 W3C keys。 */ }
     }
     try {
-      await this.request('POST', this.path('/keys'), { value: [...text] });
+      await this.request('POST', this.path(this.wdaDirect ? '/wda/keys' : '/keys'), { value: [...text] });
       this.markAction();
       return true;
     } catch { return false; }
@@ -647,9 +696,15 @@ export class AppiumClient {
   }
 
   private async performTap(x: number, y: number): Promise<void> {
-    await this.actions([{ type: 'pointer', id: 'finger1', parameters: { pointerType: 'touch' }, actions: [
-      { type: 'pointerMove', duration: 0, x, y, origin: 'viewport' }, { type: 'pointerDown', button: 0 }, { type: 'pause', duration: 80 }, { type: 'pointerUp', button: 0 },
-    ] }]);
+    try {
+      await this.actions([{ type: 'pointer', id: 'finger1', parameters: { pointerType: 'touch' }, actions: [
+        { type: 'pointerMove', duration: 0, x, y, origin: 'viewport' }, { type: 'pointerDown', button: 0 }, { type: 'pause', duration: 80 }, { type: 'pointerUp', button: 0 },
+      ] }]);
+    } catch (cause) {
+      // 兼容 iOS 12/13 等旧版 WDA（不支持 W3C /actions 时降级到 /wda/tap/0）。
+      if (!this.wdaDirect) throw cause;
+      await this.request('POST', this.path('/wda/tap/0'), { x, y });
+    }
   }
 
   private async startSourceCache(_poll = true): Promise<void> {

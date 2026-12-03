@@ -47,6 +47,10 @@ Android 设备不在这里时，工作台也无法发现。真机检查 USB 线�
    如果 Team ID 对应的证书不在本机，先在 Xcode → Settings → Accounts 登录该团队账号，再在 WebDriverAgent 工程的 Signing & Capabilities 中选择团队，或勾选“自动注册设备/签名”后重试。服务已默认开启 `showXcodeLog`，完整 `xcodebuild` 输出会写入运行日志。
 4. **Xcode / XCUITest 版本不匹配**：升级 Xcode 后如果出现 `xcodebuild failed`、编译错误或 WDA 启动失败，先用 iOS 模拟器排除设备问题，再考虑升级 Appium/XCUITest 或切换 Xcode 版本。
 5. **USB/信任/开发者模式**：真机需开启 Developer Mode，解锁状态连接；重新插拔后刷新设备列表。
+6. **Windows 连接 iOS 真机排查**：
+   - 打开「环境体检」确认 **iTunes / Apple 驱动（`Apple Mobile Device Service`）** 与 **内置 `go-ios`** 均为通过状态；
+   - 确认目标 iPhone 已提前安装有效签名的 `WebDriverAgentRunner` 并已信任开发者证书；如使用自定义 WDA Bundle ID，可在设备面板的 `WDA BUNDLE ID` 中填写（留空会自动扫描手机已装的 WDA）；
+   - 连接 **iOS 17 / 18+** 真机时，如提示隧道创建失败，请**以管理员身份运行 EchoBench** 后重试。
 
 ```bash
 xcrun xctrace list devices

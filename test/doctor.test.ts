@@ -124,7 +124,7 @@ test('Node 版本过低时判定失败', async () => {
   assert.match(node?.fix ?? '', /22\.12/);
 });
 
-test('Windows 不检查 iOS 相关项并标记不支持 iOS', async () => {
+test('Windows 支持 iOS 真机：不检查 Xcode/XCUITest，改为检查 iTunes 与 go-ios', async () => {
   const report = await runDoctor(doctorDeps({
     platform: 'win32',
     packageManager: 'winget',
@@ -137,9 +137,11 @@ test('Windows 不检查 iOS 相关项并标记不支持 iOS', async () => {
     },
   }));
   assert.equal(report.system.osName, 'Windows');
-  assert.equal(report.system.capabilities.ios, false);
+  assert.equal(report.system.capabilities.ios, true);
   assert.equal(report.checks.some((check) => check.id === 'xcode'), false);
   assert.equal(report.checks.some((check) => check.id === 'driver-xcuitest'), false);
+  assert.equal(report.checks.some((check) => check.id === 'itunes'), true);
+  assert.equal(report.checks.some((check) => check.id === 'go-ios'), true);
   const adb = report.checks.find((check) => check.id === 'adb');
   assert.match(adb?.fix ?? '', /winget install/);
 });

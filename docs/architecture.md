@@ -35,6 +35,7 @@ echobench/
 │   ├── index.ts           # HTTP/SSE、设备发现、ADB 控制、进程生命周期
 │   ├── batch-replay.ts    # 批量 YAML 回放调度（matrix/shard）、自然排序、单条原子落盘与异步 Webhook 上报
 │   ├── ios-signing.ts     # iOS 模拟器/真机自适应 WDA 连接（预装优先 + 自动匹配本机证书与描述文件重签）
+│   ├── windows-ios.ts     # Windows iOS 真机桥接（go-ios 设备发现、iOS 12–16 DDI 自动挂载、iOS 17+ 隧道与 WDA 转发）
 │   ├── devices.ts         # adb / xctrace / simctl 设备状态解析
 │   ├── doctor.ts          # 环境体检
 │   ├── system.ts          # 操作系统能力与包管理器识别
