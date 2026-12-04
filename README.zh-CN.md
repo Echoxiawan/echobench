@@ -8,7 +8,7 @@ _Record. Replay. Echo._
 
 在本机浏览器中操作 Android / iOS 应用，录制步骤、实时校验定位器、操作一台设备并让其他设备同步执行，然后回放。
 
-![Version](https://img.shields.io/badge/version-1.1.0-orange?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.2.0-orange?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)
 ![Appium](https://img.shields.io/badge/Appium-3.8.0-662D91?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)

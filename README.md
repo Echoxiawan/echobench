@@ -10,7 +10,7 @@ Operate Android / iOS apps in your browser, record steps, validate locators in r
 
 English | [简体中文](README.zh-CN.md)
 
-![Version](https://img.shields.io/badge/version-1.1.0-orange?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.2.0-orange?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)
 ![Appium](https://img.shields.io/badge/Appium-3.8.0-662D91?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)
