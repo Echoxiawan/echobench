@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AlertTriangle, Bug, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, CircleStop, Code2, Copy, Crosshair, Download, FileInput, FileSpreadsheet, FileText, FolderOpen, GripVertical, Hand, Keyboard, Languages, Layers, LayoutGrid, MonitorSmartphone, MousePointerClick, Pencil, Play, Radio, RefreshCw, Save, Send, Settings2, Smartphone, Sparkles, Stethoscope, Trash2, Unplug, Undo2, Video, VideoOff, Wifi, WifiOff, X, XCircle, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AlertTriangle, Bug, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, CircleStop, Code2, Copy, Crosshair, Download, FileInput, FileSpreadsheet, FileText, FolderGit2, FolderOpen, GripVertical, Hand, Keyboard, Languages, Layers, LayoutGrid, MonitorSmartphone, MousePointerClick, Pencil, Play, Radio, RefreshCw, Save, Send, Settings2, Smartphone, Sparkles, Stethoscope, Trash2, Unplug, Undo2, Video, VideoOff, Wifi, WifiOff, X, XCircle, ZoomIn, ZoomOut } from 'lucide-react';
 import type { AiConfig, AppInfo, Device, DoctorReport, ElementTreeResponse, KeyName, Locator, LocatorStrategy, MultiAction, MultiActionResult, MultiDeviceSelection, MultiDeviceStatus, MultiSessionStatus, Platform, ProjectScript, RecordedTap, ReplayActivity, ReplaySettings, ReplayStepResult, SessionConfig, SessionState, Step, SystemInfo, Target, TargetMode, TextMatch, WaitCondition } from './types';
 import { BatchWorkspace } from './BatchWorkspace';
+import { ScriptRepoModal } from './ScriptRepoModal';
 import { buildConnectionDiagnostic, type ConnectionDiagnostic } from './connection-diagnostic';
 import { loadAiConfig, normalizeAiConfig, saveAiConfig } from './ai-config';
 import { autoInstallCandidates } from './setup-plan';
@@ -78,6 +79,8 @@ export function App() {
   const [assertMatch, setAssertMatch] = useState<TextMatch>('contains');
   const [multiOpen, setMultiOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
+  const [repoOpen, setRepoOpen] = useState(false);
+  const [currentRepoPath, setCurrentRepoPath] = useState<string | null>(null);
   const [liveMirror, setLiveMirror] = useState<boolean>(() => {
     try { return localStorage.getItem('echobench:live-mirror') !== '0'; } catch { return true; }
   });
@@ -1199,7 +1202,7 @@ export function App() {
     await window.studio.saveYaml(enriched);
     showToast(t('脚本已保存'));
   });
-  const open = () => runTask('载入脚本…', async () => { const loaded = await window.studio.openYaml(); if (loaded) { resetTyping(); setSteps(loaded.steps); setConfig((old) => ({ ...old, platform: loaded.platform, deviceId: loaded.capabilities.udid ?? old.deviceId, app: loaded.capabilities.app, packageName: loaded.capabilities.appPackage, activity: loaded.capabilities.appActivity, bundleId: loaded.capabilities.bundleId, xcodeOrgId: loaded.capabilities.xcodeOrgId, xcodeSigningId: loaded.capabilities.xcodeSigningId, wdaBundleId: loaded.capabilities.wdaBundleId, allowProvisioning: loaded.capabilities.allowProvisioning === 'true' })); setSettings({ ...defaultReplaySettings, ...loaded.replay }); setProjectName(loaded.name); setSelected(null); setReplay(null); setActivity(null); setActivityLog({}); setDebugResults({}); setClearStage(0); setPicked(null); setEditLocator(null); } });
+  const open = () => runTask('载入脚本…', async () => { const loaded = await window.studio.openYaml(); if (loaded) { resetTyping(); setSteps(loaded.steps); setConfig((old) => ({ ...old, platform: loaded.platform, deviceId: old.deviceId || loaded.capabilities.udid || '', app: loaded.capabilities.app, packageName: loaded.capabilities.appPackage, activity: loaded.capabilities.appActivity, bundleId: loaded.capabilities.bundleId, xcodeOrgId: loaded.capabilities.xcodeOrgId, xcodeSigningId: loaded.capabilities.xcodeSigningId, wdaBundleId: loaded.capabilities.wdaBundleId, allowProvisioning: loaded.capabilities.allowProvisioning === 'true' })); setSettings({ ...defaultReplaySettings, ...loaded.replay }); setProjectName(loaded.name); setSelected(null); setReplay(null); setActivity(null); setActivityLog({}); setDebugResults({}); setClearStage(0); setPicked(null); setEditLocator(null); } });
   const exportJs = () => runTask('导出 JavaScript…', async () => {
     const committed = await commitTyping();
     await window.studio.exportJavaScript(committed ? { ...script, steps: withInputStep(script.steps, committed) } : script);
@@ -1447,6 +1450,9 @@ export function App() {
         </button>
         <button className="multi-entry batch-entry" onClick={() => setBatchOpen(true)} title={t('批量 YAML 多设备并行回放、统一初始页与报告上报')}>
           <Layers /><span>{t('批量回放')}</span>
+        </button>
+        <button className="multi-entry" onClick={() => setRepoOpen(true)} title={t('通过团队 Git 仓库统一管理、共享与同步 YAML 脚本')}>
+          <FolderGit2 /><span>{t('脚本库')}</span>
         </button>
         <span className="toolbar-sep" />
         <div className="toolbar-group">
@@ -1944,6 +1950,45 @@ export function App() {
       setInitialShot(null);
       setStreamStatus('idle');
     }} />}
+    {repoOpen && <ScriptRepoModal
+      open={repoOpen}
+      currentScript={steps.length > 0 ? script : null}
+      currentRepoPath={currentRepoPath}
+      onClose={() => setRepoOpen(false)}
+      onLoadScript={(loaded, relPath) => {
+        resetTyping();
+        setSteps(loaded.steps);
+        setConfig((old) => ({
+          ...old,
+          platform: loaded.platform,
+          deviceId: old.deviceId || loaded.capabilities.udid || '',
+          app: loaded.capabilities.app,
+          packageName: loaded.capabilities.appPackage,
+          activity: loaded.capabilities.appActivity,
+          bundleId: loaded.capabilities.bundleId,
+          xcodeOrgId: loaded.capabilities.xcodeOrgId,
+          xcodeSigningId: loaded.capabilities.xcodeSigningId,
+          wdaBundleId: loaded.capabilities.wdaBundleId,
+          allowProvisioning: loaded.capabilities.allowProvisioning === 'true',
+        }));
+        setSettings({ ...defaultReplaySettings, ...loaded.replay });
+        setProjectName(loaded.name);
+        setCurrentRepoPath(relPath);
+        setSelected(null);
+        setReplay(null);
+        setActivity(null);
+        setActivityLog({});
+        setDebugResults({});
+        setClearStage(0);
+        setPicked(null);
+        setEditLocator(null);
+        showToast(t('已从脚本库载入：{path}', { path: relPath }));
+      }}
+      onSavedToRepo={(relPath) => {
+        setCurrentRepoPath(relPath);
+        showToast(t('已保存到脚本库：{path}', { path: relPath }));
+      }}
+    />}
     {doctorOpen && <DoctorDialog
       report={doctor}
       busy={doctorBusy}

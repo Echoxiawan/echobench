@@ -10,6 +10,7 @@ import {
   CloudUpload,
   Download,
   FileJson,
+  FolderGit2,
   FolderOpen,
   Layers,
   Play,
@@ -47,6 +48,7 @@ import type {
   Platform,
   ProjectScript,
   ReportWebhookConfig,
+  ScriptRepoFile,
   SystemInfo,
 } from './types';
 
@@ -144,6 +146,10 @@ export function BatchWorkspace({
   const [expandedExecId, setExpandedExecId] = useState<string | null>(null);
   const [busy, setBusy] = useState('');
   const [discovering, setDiscovering] = useState(false);
+  const [repoPickerOpen, setRepoPickerOpen] = useState(false);
+  const [repoFiles, setRepoFiles] = useState<ScriptRepoFile[]>([]);
+  const [repoSelected, setRepoSelected] = useState<string[]>([]);
+  const [repoLoading, setRepoLoading] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [webhookNotice, setWebhookNotice] = useState('');
   const [webhookError, setWebhookError] = useState('');
@@ -290,6 +296,47 @@ export function BatchWorkspace({
       setNotice(t('已导入 {count} 份 YAML 用例', { count: added.length }));
     } catch (cause) {
       setError(errorText(locale, cause));
+    }
+  };
+
+  const openRepoPicker = async () => {
+    setError('');
+    setRepoPickerOpen(true);
+    setRepoLoading(true);
+    try {
+      const tree = await window.studio.repoTree();
+      const matched = tree.files.filter((file) => file.platform === platform && !file.parseError);
+      setRepoFiles(matched);
+      setRepoSelected(matched.map((file) => file.relativePath));
+    } catch (cause) {
+      setError(errorText(locale, cause));
+    } finally {
+      setRepoLoading(false);
+    }
+  };
+
+  const confirmRepoImport = async () => {
+    if (repoSelected.length === 0) return;
+    setError('');
+    setRepoLoading(true);
+    try {
+      const loaded: BatchCaseItem[] = [];
+      for (const relPath of repoSelected) {
+        const res = await window.studio.repoReadFile(relPath);
+        loaded.push({
+          id: uid(),
+          fileName: relPath,
+          enabled: true,
+          script: res.script,
+        });
+      }
+      setCases((old) => sortCasesByFileName([...old, ...loaded]));
+      setRepoPickerOpen(false);
+      setNotice(t('已从脚本库导入 {count} 份 YAML 用例', { count: loaded.length }));
+    } catch (cause) {
+      setError(errorText(locale, cause));
+    } finally {
+      setRepoLoading(false);
     }
   };
 
@@ -595,11 +642,53 @@ export function BatchWorkspace({
                   <button type="button" onClick={() => void importYamlCases()} disabled={active}>
                     <Plus />{t('导入 YAML')}
                   </button>
+                  <button type="button" onClick={() => void openRepoPicker()} disabled={active}>
+                    <FolderGit2 />{t('从脚本库导入')}
+                  </button>
                   <button type="button" onClick={() => setCases([])} disabled={active || cases.length === 0}>
                     <Trash2 />{t('清空')}
                   </button>
                 </div>
               </div>
+              {repoPickerOpen && (
+                <div className="batch-repo-picker">
+                  <div className="batch-repo-picker-head">
+                    <b>{t('选择脚本库中的 {platform} 用例', { platform: platform === 'ios' ? 'iOS' : 'Android' })}</b>
+                    <div className="batch-card-actions">
+                      <button type="button" onClick={() => setRepoSelected(repoFiles.map((f) => f.relativePath))} disabled={repoLoading || repoFiles.length === 0}>{t('全选')}</button>
+                      <button type="button" onClick={() => setRepoSelected([])} disabled={repoLoading || repoSelected.length === 0}>{t('取消全选')}</button>
+                      <button type="button" onClick={() => setRepoPickerOpen(false)} disabled={repoLoading}>{t('关闭')}</button>
+                    </div>
+                  </div>
+                  <div className="batch-repo-picker-list">
+                    {repoLoading ? (
+                      <div className="batch-empty">{t('正在读取脚本库…')}</div>
+                    ) : repoFiles.length === 0 ? (
+                      <div className="batch-empty">{t('脚本库中暂无当前平台的 YAML 用例，请先在顶栏「脚本库」中配置并同步仓库')}</div>
+                    ) : repoFiles.map((file) => {
+                      const checked = repoSelected.includes(file.relativePath);
+                      return (
+                        <label key={file.relativePath} className={`batch-repo-picker-item ${checked ? 'selected' : ''}`}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => setRepoSelected((old) => checked ? old.filter((p) => p !== file.relativePath) : [...old, file.relativePath])}
+                          />
+                          <span>
+                            <b>{file.relativePath}</b>
+                            <small>{file.name} · {t('{count} 步', { count: file.stepCount })}</small>
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <div className="batch-repo-picker-foot">
+                    <button type="button" className="primary" onClick={() => void confirmRepoImport()} disabled={repoLoading || repoSelected.length === 0}>
+                      <Plus />{t('导入所选 ({count})', { count: repoSelected.length })}
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="batch-case-list">
                 {cases.length === 0 ? (
                   <div className="batch-empty">{t('尚未导入 YAML 用例，点击「导入 YAML」可一次多选多个文件')}</div>

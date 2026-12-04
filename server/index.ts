@@ -22,6 +22,7 @@ import { createIosSessionWithAutoWda, detectIosSigning, resolveXcodeDeveloperDir
 import { listWindowsIosDevices, windowsWda } from './windows-ios.js';
 import { formatLogEntry, logger } from './logger.js';
 import { BatchReplayManager, defaultBatchReportDir, resolveReportDir } from './batch-replay.js';
+import { ScriptRepoManager } from './script-repo.js';
 import { MultiDeviceManager } from './multi.js';
 import { autoInstallDrivers, runInstall } from './setup.js';
 import { getSystemInfo } from './system.js';
@@ -47,6 +48,7 @@ const video = new VideoStreamManager({
 });
 const multi = new MultiDeviceManager({ ensureAppium: startAppium, detectSigning: detectIosSigning, video });
 const batch = new BatchReplayManager({ ensureAppium: startAppium, detectSigning: detectIosSigning, video, emit });
+const scriptRepo = new ScriptRepoManager();
 
 function usesAdbAndroid(): boolean { return activeConfig?.platform === 'android' && !attachedSession; }
 const eventClients = new Set<ServerResponse>();
@@ -341,6 +343,49 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     return sendJson(response, 200, { ok: true, path: targetDir });
   }
   if (method === 'POST' && path === '/api/batch/pick-report-dir') {
+    const value = await readBody<{ defaultDir?: string }>(request);
+    const picked = await pickDirectoryInOs(value.defaultDir?.trim());
+    return sendJson(response, 200, picked ? { cancelled: false, path: picked } : { cancelled: true });
+  }
+  if (method === 'GET' && path === '/api/repo/config') {
+    return sendJson(response, 200, await scriptRepo.getConfig());
+  }
+  if (method === 'POST' && path === '/api/repo/config') {
+    const value = await readBody<Partial<import('../src/types.js').ScriptRepoConfig>>(request);
+    return sendJson(response, 200, await scriptRepo.saveConfig(value));
+  }
+  if (method === 'GET' && path === '/api/repo/status') {
+    return sendJson(response, 200, await scriptRepo.getStatus());
+  }
+  if (method === 'POST' && path === '/api/repo/init') {
+    const value = await readBody<Partial<import('../src/types.js').ScriptRepoConfig> | undefined>(request).catch(() => undefined);
+    return sendJson(response, 200, await scriptRepo.initOrClone(value));
+  }
+  if (method === 'POST' && path === '/api/repo/pull') {
+    return sendJson(response, 200, await scriptRepo.pull());
+  }
+  if (method === 'POST' && path === '/api/repo/push') {
+    const value = await readBody<{ message?: string }>(request);
+    return sendJson(response, 200, await scriptRepo.push(String(value.message ?? '')));
+  }
+  if (method === 'GET' && path === '/api/repo/tree') {
+    return sendJson(response, 200, await scriptRepo.getTree());
+  }
+  if (method === 'GET' && path === '/api/repo/file') {
+    const reqUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const relPath = reqUrl.searchParams.get('path') ?? '';
+    return sendJson(response, 200, await scriptRepo.readScript(relPath));
+  }
+  if (method === 'POST' && path === '/api/repo/file') {
+    const value = await readBody<{ relativePath: string; script: ProjectScript; stripPrivateDevice?: boolean }>(request);
+    return sendJson(response, 200, await scriptRepo.saveScript(value));
+  }
+  if (method === 'DELETE' && path === '/api/repo/file') {
+    const reqUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const relPath = reqUrl.searchParams.get('path') ?? '';
+    return sendJson(response, 200, await scriptRepo.deleteScript(relPath));
+  }
+  if (method === 'POST' && path === '/api/repo/pick-dir') {
     const value = await readBody<{ defaultDir?: string }>(request);
     const picked = await pickDirectoryInOs(value.defaultDir?.trim());
     return sendJson(response, 200, picked ? { cancelled: false, path: picked } : { cancelled: true });

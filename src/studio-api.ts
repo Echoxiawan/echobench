@@ -172,6 +172,22 @@ export const studioApi: StudioApi = {
   batchSummaryReport: () => request<BatchSummaryReport | null>('/api/batch/summary'),
   batchOpenReportDir: (dir) => post<{ ok: boolean; path: string }>('/api/batch/open-report-dir', { dir }),
   batchPickReportDir: (defaultDir) => post<{ cancelled: boolean; path?: string }>('/api/batch/pick-report-dir', { defaultDir }),
+  repoConfig: () => request('/api/repo/config'),
+  repoSaveConfig: (config) => post('/api/repo/config', config),
+  repoStatus: () => request('/api/repo/status'),
+  repoInit: (config) => post('/api/repo/init', config ?? {}),
+  repoPull: () => post('/api/repo/pull', {}),
+  repoPush: (message) => post('/api/repo/push', { message }),
+  repoTree: () => request('/api/repo/tree'),
+  repoReadFile: (relativePath) => request(`/api/repo/file?path=${encodeURIComponent(relativePath)}`),
+  repoSaveFile: (input) => post('/api/repo/file', input),
+  repoDeleteFile: async (relativePath) => {
+    const response = await fetch(`/api/repo/file?path=${encodeURIComponent(relativePath)}`, { method: 'DELETE' });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error((data as { error?: string }).error ?? `请求失败：${response.status}`);
+    return data as { ok: boolean };
+  },
+  repoPickDir: (defaultDir) => post<{ cancelled: boolean; path?: string }>('/api/repo/pick-dir', { defaultDir }),
   logs: (limit = 500) => request<LogReport>(`/api/logs?limit=${limit}`),
   replay: (script: ProjectScript, startIndex = 0) => post('/api/script/replay', { script, startIndex }),
   onReplayProgress: (callback) => subscribe('replay-progress', callback),

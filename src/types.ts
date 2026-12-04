@@ -334,6 +334,52 @@ export interface WebhookTestResult {
   message: string;
 }
 
+export interface ScriptRepoConfig {
+  remoteUrl: string;
+  branch: string;
+  localDir: string;
+  authorName?: string;
+  authorEmail?: string;
+}
+export interface ScriptRepoStatus {
+  gitAvailable: boolean;
+  gitVersion?: string;
+  configured: boolean;
+  initialized: boolean;
+  isGitRepo: boolean;
+  localDir: string;
+  remoteUrl: string;
+  branch: string;
+  changedFiles: string[];
+  hasChanges: boolean;
+  lastCommit?: string;
+  error?: string;
+}
+export interface ScriptRepoFile {
+  relativePath: string;
+  directory: string;
+  fileName: string;
+  name: string;
+  platform: Platform | 'unknown';
+  stepCount: number;
+  appId?: string;
+  updatedAt: string;
+  gitStatus?: 'modified' | 'added' | 'untracked' | 'clean';
+  parseError?: string;
+}
+export interface ScriptRepoTree {
+  status: ScriptRepoStatus;
+  files: ScriptRepoFile[];
+  directories: string[];
+}
+export interface ScriptRepoSyncResult {
+  ok: boolean;
+  message: string;
+  commitHash?: string;
+  pushed?: boolean;
+  status: ScriptRepoStatus;
+}
+
 export interface StudioApi {
   listDevices(): Promise<Device[]>;
   appInfo(): Promise<AppInfo>;
@@ -389,6 +435,17 @@ export interface StudioApi {
   batchSummaryReport(): Promise<BatchSummaryReport | null>;
   batchOpenReportDir(dir?: string): Promise<{ ok: boolean; path: string }>;
   batchPickReportDir(defaultDir?: string): Promise<{ cancelled: boolean; path?: string }>;
+  repoConfig(): Promise<ScriptRepoConfig>;
+  repoSaveConfig(config: Partial<ScriptRepoConfig>): Promise<ScriptRepoConfig>;
+  repoStatus(): Promise<ScriptRepoStatus>;
+  repoInit(config?: Partial<ScriptRepoConfig>): Promise<ScriptRepoSyncResult>;
+  repoPull(): Promise<ScriptRepoSyncResult>;
+  repoPush(message: string): Promise<ScriptRepoSyncResult>;
+  repoTree(): Promise<ScriptRepoTree>;
+  repoReadFile(relativePath: string): Promise<{ relativePath: string; script: ProjectScript; rawYaml: string }>;
+  repoSaveFile(input: { relativePath: string; script: ProjectScript; stripPrivateDevice?: boolean }): Promise<{ relativePath: string; absolutePath: string }>;
+  repoDeleteFile(relativePath: string): Promise<{ ok: boolean }>;
+  repoPickDir(defaultDir?: string): Promise<{ cancelled: boolean; path?: string }>;
   logs(limit?: number): Promise<LogReport>;
   replay(script: ProjectScript, startIndex?: number): Promise<ReplayReport>;
   onReplayProgress(callback: (data: ReplayProgress) => void): () => void;
