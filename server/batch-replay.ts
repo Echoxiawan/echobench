@@ -22,6 +22,7 @@ import type {
   BatchDeviceStatus,
   BatchDispatchMode,
   BatchInitialPageConfig,
+  BatchProgressUpdate,
   BatchStartRequest,
   BatchStatus,
   BatchStepReport,
@@ -228,6 +229,15 @@ export class BatchReplayManager {
   }
 
   status(): BatchStatus {
+    return this.statusSnapshot(true);
+  }
+
+  private progressStatus(): BatchProgressUpdate {
+    const { records: _records, ...progress } = this.statusSnapshot(false);
+    return progress;
+  }
+
+  private statusSnapshot(includeRecords: boolean): BatchStatus {
     const run = this.current;
     if (!run) {
       return {
@@ -243,9 +253,9 @@ export class BatchReplayManager {
         records: [],
       };
     }
-    const devices = [...run.devices.values()].map((d) => ({ ...d.status }));
-    const passedTasks = run.records.filter((r) => r.report.status === 'passed').length;
-    const failedTasks = run.records.filter((r) => r.report.status === 'failed').length;
+    const devices = [...run.devices.values()].map((device) => ({ ...device.status }));
+    const passedTasks = devices.reduce((total, device) => total + device.passedCount, 0);
+    const failedTasks = devices.reduce((total, device) => total + device.failedCount, 0);
     return {
       active: this.activeFlag,
       stopping: run.stopping,
@@ -262,10 +272,10 @@ export class BatchReplayManager {
       passedTasks,
       failedTasks,
       devices,
-      records: run.records.map((r) => ({
-        report: r.report,
-        delivery: { ...r.delivery },
-      })),
+      records: includeRecords ? run.records.map((record) => ({
+        report: record.report,
+        delivery: { ...record.delivery },
+      })) : [],
     };
   }
 
@@ -1148,7 +1158,7 @@ export class BatchReplayManager {
     const now = Date.now();
     if (!force && now - run.lastEmitAt < 120) return;
     run.lastEmitAt = now;
-    this.deps.emit?.('batch-update', this.status());
+    this.deps.emit?.('batch-update', this.progressStatus());
   }
 
   private emitCaseFinished(record: BatchCaseExecutionRecord): void {

@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join, delimiter } from 'node:path';
 import { fetchLatestGitHubRelease, isNewerVersion, isPrerelease, pickDownloadUrl, type FetchLike } from '../electron/update.js';
 import { normalizeLocale, translate, type Locale } from '../src/messages.js';
+import { isInternalAppUrl } from '../electron/navigation.js';
 
 const APP_PORT = 4710;
 const APP_URL = `http://127.0.0.1:${APP_PORT}`;
@@ -195,6 +196,16 @@ async function startServer(): Promise<void> {
   await waitForHealth();
 }
 
+function openExternalUrl(rawUrl: string): void {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol === 'http:' || url.protocol === 'https:' || url.protocol === 'mailto:') {
+      void shell.openExternal(rawUrl).catch(() => undefined);
+    }
+  } catch {
+    // 无效 URL 不交给系统外部处理器。
+  }
+}
 function createWindow(): void {
   const icon = loadAppIcon();
   mainWindow = new BrowserWindow({
@@ -214,15 +225,16 @@ function createWindow(): void {
   mainWindow.loadURL(APP_URL);
   mainWindow.on('closed', () => { mainWindow = null; });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    openExternalUrl(url);
     return { action: 'deny' };
   });
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith(APP_URL)) {
-      event.preventDefault();
-      void shell.openExternal(url);
-    }
-  });
+  const restrictNavigation = (event: { preventDefault(): void }, url: string) => {
+    if (isInternalAppUrl(url, APP_URL)) return;
+    event.preventDefault();
+    openExternalUrl(url);
+  };
+  mainWindow.webContents.on('will-navigate', restrictNavigation);
+  mainWindow.webContents.on('will-redirect', restrictNavigation);
   mainWindow.webContents.on('did-fail-load', (_event, code, description) => {
     void dialog.showMessageBox({
       type: 'error',

@@ -27,8 +27,9 @@ import { MultiDeviceManager } from './multi.js';
 import { autoInstallDrivers, runInstall } from './setup.js';
 import { getSystemInfo } from './system.js';
 import { VideoStreamManager } from './video-stream.js';
-import type { AttachSessionRequest, BatchStartRequest, Device, KeyName, Locator, LocatorCandidate, MultiAction, MultiDeviceSelection, Point, ProjectScript, ReplayReport, ReportWebhookConfig, SessionConfig, Target, TargetMode } from '../src/types.js';
+import type { Device, KeyName, Locator, LocatorCandidate, MultiAction, MultiDeviceSelection, Point, ProjectScript, ReplayReport, ReportWebhookConfig, SessionConfig, Target, TargetMode } from '../src/types.js';
 import { connectionEnvironmentError } from '../src/connection-diagnostic.js';
+import { HttpError, mapApiError, readJsonBody, validateAttachSessionRequest, validateBatchStartRequest, validateSessionConfig } from './api-validation.js';
 
 const run = promisify(execFile);
 const projectRoot = process.env.ECHOBENCH_APP_ROOT?.trim() || process.cwd();
@@ -133,7 +134,8 @@ const server = createServer(async (request, response) => {
     await serveStatic(url.pathname, response);
   } catch (cause) {
     logger.error('http', `${request.method ?? 'GET'} ${request.url ?? '/'} 请求失败`, cause);
-    sendJson(response, 500, { error: cause instanceof Error ? cause.message : String(cause) });
+    const error = mapApiError(cause);
+    sendJson(response, error.status, { error: error.message });
   }
 });
 
@@ -154,20 +156,13 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     });
   }
   if (method === 'POST' && path === '/api/session/attach') {
-    const input = await readBody<AttachSessionRequest>(request);
-    const appiumUrl = String(input.appiumUrl ?? '').trim().replace(/\/+$/, '');
-    const sessionId = String(input.sessionId ?? '').trim();
-    if (!appiumUrl) throw new Error('请填写 Appium Server URL');
-    if (!sessionId) throw new Error('请填写 Session ID');
-    if (input.platform !== 'android' && input.platform !== 'ios') throw new Error('请选择设备平台');
-    if (input.platform === 'ios' && process.platform !== 'darwin' && process.platform !== 'win32') throw new Error('当前操作系统不支持 iOS 自动化，仅 macOS / Windows 支持');
-    let parsed: URL;
-    try { parsed = new URL(appiumUrl); } catch { throw new Error('Appium Server URL 不是合法地址'); }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('Appium Server URL 只支持 http/https');
-    const mjpegPort = Number.isFinite(input.mjpegPort) ? Math.trunc(input.mjpegPort!) : undefined;
-    if (mjpegPort !== undefined && (mjpegPort < 1 || mjpegPort > 65535)) throw new Error('MJPEG 端口必须在 1–65535 之间');
+    const input = validateAttachSessionRequest(await readBody(request));
+    const appiumUrl = input.appiumUrl.replace(/\/+$/, '');
+    const sessionId = input.sessionId;
+    if (input.platform === 'ios' && process.platform !== 'darwin' && process.platform !== 'win32') throw new HttpError(400, '当前操作系统不支持 iOS 自动化，仅 macOS / Windows 支持');
+    const mjpegPort = input.mjpegPort;
     const state = await mutateSession(async () => {
-      if (batch.isActive()) throw new Error('批量回放正在运行中，请先停止批量回放后再附加会话');
+      if (batch.isActive()) throw new HttpError(409, '批量回放正在运行中，请先停止批量回放后再附加会话');
       await multi.stop();
       await releaseSessionResources();
       const video = input.platform === 'android'
@@ -186,9 +181,9 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   if (method === 'GET' && path === '/api/devices') return sendJson(response, 200, await listDevices());
   if (method === 'POST' && path === '/api/server/start') { await startAppium(); return sendJson(response, 200, { ok: true }); }
   if (method === 'POST' && path === '/api/session') {
-    const config = await readBody<SessionConfig>(request);
+    const config = validateSessionConfig(await readBody(request));
     if (config.platform === 'ios' && process.platform !== 'darwin' && process.platform !== 'win32') {
-      throw new Error('当前操作系统不支持 iOS 自动化，仅 macOS / Windows 支持');
+      throw new HttpError(400, '当前操作系统不支持 iOS 自动化，仅 macOS / Windows 支持');
     }
     const environmentReport = await runDoctor();
     const environmentError = connectionEnvironmentError(environmentReport, config.platform);
@@ -206,7 +201,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
       appPath: Boolean(config.app),
     });
     const session = await mutateSession(async () => {
-      if (batch.isActive()) throw new Error('批量回放正在运行中，请先停止批量回放后再连接单设备');
+      if (batch.isActive()) throw new HttpError(409, '批量回放正在运行中，请先停止批量回放后再连接单设备');
       await multi.stop();
       await releaseSessionResources();
       if (config.platform === 'android') await prepareAndroidDevice(config.deviceId);
@@ -267,10 +262,10 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   }
   if (method === 'POST' && path === '/api/multi/start') {
     const value = await readBody<{ devices?: MultiDeviceSelection[]; bundleId?: string }>(request);
-    if (!Array.isArray(value.devices)) throw new Error('缺少多端设备列表');
+    if (!Array.isArray(value.devices)) throw new HttpError(400, '缺少多端设备列表');
     logger.info('multi', '启动多端同步', { devices: value.devices.map((item) => item.deviceId), bundleId: value.bundleId });
     const status = await mutateSession(async () => {
-      if (batch.isActive()) throw new Error('批量回放正在运行中，请先停止批量回放后再启动多端同步');
+      if (batch.isActive()) throw new HttpError(409, '批量回放正在运行中，请先停止批量回放后再启动多端同步');
       recordingActive = false;
       await releaseSessionResources();
       try {
@@ -289,7 +284,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   }
   if (method === 'POST' && path === '/api/multi/device') {
     const value = await readBody<{ deviceId?: string; live?: boolean; sync?: boolean }>(request);
-    if (!value.deviceId) throw new Error('缺少设备 ID');
+    if (!value.deviceId) throw new HttpError(400, '缺少设备 ID');
     return sendJson(response, 200, multi.setDevice(value.deviceId, { live: value.live, sync: value.sync }));
   }
   if (method === 'POST' && path === '/api/multi/action') {
@@ -298,11 +293,11 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   }
   if (method === 'GET' && path === '/api/multi/screenshot') {
     const deviceId = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams.get('deviceId') ?? '';
-    if (!deviceId) throw new Error('缺少设备 ID');
+    if (!deviceId) throw new HttpError(400, '缺少设备 ID');
     return sendJson(response, 200, { screenshot: await multi.screenshot(deviceId) });
   }
   if (method === 'POST' && path === '/api/batch/start') {
-    const value = await readBody<BatchStartRequest>(request);
+    const value = validateBatchStartRequest(await readBody(request));
     const status = await mutateSession(async () => {
       recordingActive = false;
       await multi.stop();
@@ -315,12 +310,12 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   if (method === 'POST' && path === '/api/batch/stop') return sendJson(response, 200, await batch.stop());
   if (method === 'GET' && path === '/api/batch/screenshot') {
     const deviceId = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams.get('deviceId') ?? '';
-    if (!deviceId) throw new Error('缺少设备 ID');
+    if (!deviceId) throw new HttpError(400, '缺少设备 ID');
     return sendJson(response, 200, { screenshot: await batch.screenshot(deviceId) });
   }
   if (method === 'POST' && path === '/api/batch/live') {
     const value = await readBody<{ deviceId?: string; live?: boolean }>(request);
-    if (!value.deviceId) throw new Error('缺少设备 ID');
+    if (!value.deviceId) throw new HttpError(400, '缺少设备 ID');
     return sendJson(response, 200, await batch.setDeviceLive(value.deviceId, value.live === true));
   }
   if (method === 'POST' && path === '/api/batch/retry-push') {
@@ -329,7 +324,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   }
   if (method === 'POST' && path === '/api/batch/test-webhook') {
     const value = await readBody<{ webhook?: ReportWebhookConfig }>(request);
-    if (!value.webhook) throw new Error('缺少上报接口配置');
+    if (!value.webhook) throw new HttpError(400, '缺少上报接口配置');
     return sendJson(response, 200, await batch.testWebhook(value.webhook));
   }
   if (method === 'GET' && path === '/api/batch/summary') {
@@ -411,7 +406,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   }
   if (method === 'GET' && path === '/api/session/elements') {
     const session = client.getSession();
-    if (!session) throw new Error('尚未连接设备会话');
+    if (!session) throw new HttpError(409, '尚未连接设备会话');
     await syncActiveAndroidDisplay();
     const xml = await client.pageSource();
     return sendJson(response, 200, flattenElementTree(xml, session.platform, session.width, session.height));
@@ -421,9 +416,9 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     const nodePath = Array.isArray(value.path) && value.path.every((item) => Number.isInteger(item) && Number(item) >= 0)
       ? value.path.map(Number)
       : null;
-    if (!nodePath) throw new Error('元素路径无效');
+    if (!nodePath) throw new HttpError(400, '元素路径无效');
     const session = client.getSession();
-    if (!session) throw new Error('尚未连接设备会话');
+    if (!session) throw new HttpError(409, '尚未连接设备会话');
     await syncActiveAndroidDisplay();
     const xml = await client.pageSource();
     return sendJson(response, 200, analyzeElement(xml, nodePath, session.platform, session.width, session.height));
@@ -483,7 +478,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   }
   if (method === 'POST' && path === '/api/session/inspect') {
     const value = await readBody<{ x: number; y: number }>(request);
-    if (!client.getSession()) throw new Error('尚未连接设备会话');
+    if (!client.getSession()) throw new HttpError(409, '尚未连接设备会话');
     await syncActiveAndroidDisplay();
     return sendJson(response, 200, await client.inspectFresh(value.x, value.y));
   }
@@ -497,10 +492,10 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   if (method === 'POST' && path === '/api/session/swipe') {
     const value = await readBody<{ direction: 'up' | 'down' | 'left' | 'right'; duration: number; start?: Point; end?: Point }>(request);
     const session = client.getSession();
-    if (!session) throw new Error('尚未连接设备会话');
+    if (!session) throw new HttpError(409, '尚未连接设备会话');
     const start = value.start ? normalizePoint(value.start, session.width, session.height) : undefined;
     const end = value.end ? normalizePoint(value.end, session.width, session.height) : undefined;
-    if ((start && !end) || (!start && end)) throw new Error('滑动起止坐标必须同时提供');
+    if ((start && !end) || (!start && end)) throw new HttpError(400, '滑动起止坐标必须同时提供');
     const displayId = await syncActiveAndroidDisplay();
     if (usesAdbAndroid()) {
       await androidSwipe(activeConfig!.deviceId, value.direction, value.duration, start, end, displayId);
@@ -536,7 +531,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   }
   if (method === 'POST' && path === '/api/session/pinch') {
     const value = await readBody<{ target?: Target; direction?: 'in' | 'out'; scale?: number; duration?: number }>(request);
-    if (value.direction !== undefined && value.direction !== 'in' && value.direction !== 'out') throw new Error('pinch 方向必须是 in 或 out');
+    if (value.direction !== undefined && value.direction !== 'in' && value.direction !== 'out') throw new HttpError(400, 'pinch 方向必须是 in 或 out');
     if (value.target) requireGestureTarget(value.target);
     await syncActiveAndroidDisplay();
     await client.pinch(value.target, value.direction ?? 'out', clampNumber(value.scale ?? 2, 0.1, 5), clampInteger(value.duration ?? 600, 100, 5000));
@@ -545,7 +540,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   }
   if (method === 'POST' && path === '/api/locator/verify') {
     const value = await readBody<{ target: Target }>(request);
-    if (!client.getSession()) throw new Error('尚未连接设备会话');
+    if (!client.getSession()) throw new HttpError(409, '尚未连接设备会话');
     await syncActiveAndroidDisplay();
     const candidates = value.target.candidates ?? [];
     if (candidates.length === 0) return sendJson(response, 200, value.target);
@@ -596,9 +591,9 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
       ? payload as { script: unknown; startIndex?: unknown }
       : { script: payload };
     const script = validateScript(envelope.script);
-    if (script.steps.length === 0) throw new Error('脚本没有可回放的步骤');
+    if (script.steps.length === 0) throw new HttpError(400, '脚本没有可回放的步骤');
     const requestedStart = typeof envelope.startIndex === 'number' && Number.isFinite(envelope.startIndex) ? Math.trunc(envelope.startIndex) : 0;
-    if (requestedStart < 0 || requestedStart >= script.steps.length) throw new Error('起始步骤超出范围');
+    if (requestedStart < 0 || requestedStart >= script.steps.length) throw new HttpError(400, '起始步骤超出范围');
     return sendJson(response, 200, await replay(script, requestedStart));
   }
   if (method === 'GET' && path === '/api/logs') {
@@ -618,7 +613,7 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
   if (method === 'POST' && path === '/api/setup/install') {
     const value = await readBody<{ id?: unknown }>(request);
     const id = typeof value.id === 'string' ? value.id : '';
-    if (!id) throw new Error('缺少要安装的组件');
+    if (!id) throw new HttpError(400, '缺少要安装的组件');
     const result = await runInstall(id);
     return sendJson(response, 200, result);
   }
@@ -760,7 +755,7 @@ async function listDevices(): Promise<Device[]> {
 
 async function replay(script: ProjectScript, startIndex = 0): Promise<ReplayReport> {
   const session = client.getSession();
-  if (!session) throw new Error('尚未连接设备会话');
+  if (!session) throw new HttpError(409, '尚未连接设备会话');
   logger.info('replay', '开始回放', { steps: script.steps.length, startIndex, platform: session.platform });
   const adapter: ReplayAdapter = {
     session: () => session,
@@ -900,7 +895,7 @@ async function currentAndroidApp(deviceId?: string): Promise<string | null> {
 
 async function androidSwipe(deviceId: string, direction: 'up' | 'down' | 'left' | 'right', duration: number, start?: Point, end?: Point, displayId = 0): Promise<void> {
   const session = client.getSession();
-  if (!session) throw new Error('尚未连接设备会话');
+  if (!session) throw new HttpError(409, '尚未连接设备会话');
   const points = (start && end ? [start.x, start.y, end.x, end.y] : {
     up: [session.width * .5, session.height * .78, session.width * .5, session.height * .25],
     down: [session.width * .5, session.height * .25, session.width * .5, session.height * .78],
@@ -912,7 +907,7 @@ async function androidSwipe(deviceId: string, direction: 'up' | 'down' | 'left' 
 }
 
 function normalizePoint(point: Point, width: number, height: number): Point {
-  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) throw new Error('滑动坐标必须是有效数字');
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) throw new HttpError(400, '滑动坐标必须是有效数字');
   return {
     x: Math.max(0, Math.min(width, Math.round(point.x))),
     y: Math.max(0, Math.min(height, Math.round(point.y))),
@@ -920,7 +915,7 @@ function normalizePoint(point: Point, width: number, height: number): Point {
 }
 
 function requireGestureTarget(target: Target | undefined): void {
-  if (!target || (!target.locator && !target.coordinate && !target.bounds)) throw new Error('手势需要控件定位器或坐标目标');
+  if (!target || (!target.locator && !target.coordinate && !target.bounds)) throw new HttpError(400, '手势需要控件定位器或坐标目标');
 }
 
 /** 记录期间才在 iOS 后台刷新控件树；Android 操作后同时检查前台虚拟屏是否切换（如 MuMu 12 多标签打开 App）。 */
@@ -1032,12 +1027,7 @@ function emit(event: string, data: unknown): void {
 }
 
 async function readBody<T = unknown>(request: IncomingMessage): Promise<T> {
-  let content = '';
-  for await (const chunk of request) {
-    content += chunk;
-    if (content.length > 10 * 1024 * 1024) throw new Error('请求内容超过 10MB');
-  }
-  return JSON.parse(content || '{}') as T;
+  return readJsonBody<T>(request, request.headers['content-length']);
 }
 
 async function serveStatic(pathname: string, response: ServerResponse): Promise<void> {

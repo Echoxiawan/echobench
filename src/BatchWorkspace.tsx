@@ -221,7 +221,9 @@ export function BatchWorkspace({
   }, [locale]);
 
   useEffect(() => window.studio.onDevices((found) => setDevices(found)), []);
-  useEffect(() => window.studio.onBatchUpdate((next) => setStatus(next)), []);
+  useEffect(() => window.studio.onBatchUpdate((next) => {
+    setStatus((old) => old ? { ...old, ...next } : { ...next, records: [] });
+  }), []);
   useEffect(() => window.studio.onBatchCaseFinished((record) => {
     setStatus((old) => {
       if (!old) return old;

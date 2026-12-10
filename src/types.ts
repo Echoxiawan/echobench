@@ -301,6 +301,7 @@ export interface BatchStatus {
   devices: BatchDeviceStatus[];
   records: BatchCaseExecutionRecord[];
 }
+export type BatchProgressUpdate = Omit<BatchStatus, 'records'>;
 export interface BatchSummaryReport {
   reportVersion: 1;
   runId: string;
@@ -450,7 +451,7 @@ export interface StudioApi {
   replay(script: ProjectScript, startIndex?: number): Promise<ReplayReport>;
   onReplayProgress(callback: (data: ReplayProgress) => void): () => void;
   onReplayActivity(callback: (data: ReplayActivity) => void): () => void;
-  onBatchUpdate(callback: (data: BatchStatus) => void): () => void;
+  onBatchUpdate(callback: (data: BatchProgressUpdate) => void): () => void;
   onBatchCaseFinished(callback: (data: BatchCaseExecutionRecord) => void): () => void;
   onServerLog(callback: (line: string) => void): () => void;
   onDevices(callback: (devices: Device[]) => void): () => void;

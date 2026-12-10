@@ -148,6 +148,37 @@ function baseRequest(reportDir: string, overrides: Partial<BatchStartRequest> = 
   };
 }
 
+test('批量进度事件只推送汇总，完整报告通过单条用例事件传输', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'echobench-batch-progress-'));
+  try {
+    const events: Array<{ name: string; data: unknown }> = [];
+    const manager = new BatchReplayManager({
+      ensureAppium: async () => undefined,
+      detectSigning: async () => null,
+      video: dummyVideo,
+      defaultReportDir: dir,
+      allocatePorts: async (_platform, _used, index) => ({ systemPort: 8200 + index, mjpegServerPort: 7810 + index }),
+      createDriver: (device) => new FakeDriver(device.deviceId, 1),
+      emit: (name, data) => events.push({ name, data }),
+    });
+    await manager.start(baseRequest(dir));
+    await manager.waitForIdle();
+
+    const updates = events.filter((event) => event.name === 'batch-update');
+    const finished = events.filter((event) => event.name === 'batch-case-finished');
+    assert.ok(updates.length > 0);
+    assert.ok(updates.every((event) => !Object.hasOwn(event.data as object, 'records')));
+    assert.equal(new Set(finished.map((event) => (event.data as { report: { executionId: string } }).report.executionId)).size, 4);
+    const status = manager.status();
+    assert.equal(status.records.length, 4);
+    assert.equal(status.completedTasks, 4);
+    assert.equal(status.passedTasks, 4);
+    assert.equal(status.failedTasks, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('多机同测模式：多设备并行执行同一用例，但单设备严格同时只执行 1 条用例', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'echobench-batch-'));
   try {
