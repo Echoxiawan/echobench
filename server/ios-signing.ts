@@ -221,15 +221,21 @@ export function parseInstalledWdaBundleId(raw: string): string | null {
 
 export async function detectInstalledWda(udid: string): Promise<string | null> {
   if (process.platform !== 'darwin' || !udid) return null;
-  // 1. 优先尝试 ideviceinstaller（兼容 iOS 15/16/17/18 USB 真机）
+  // 1. 优先尝试 ideviceinstaller（兼容 iOS 15/16/17/18+ USB 真机）。
+  //    ideviceinstaller >= 1.2 改为子命令语法 `list`（旧版 `-l` 已报 invalid option），
+  //    因此先试新版语法，失败再回退旧版 `-l`，两者全失败才落到 devicectl。
+  for (const args of [['-u', udid, 'list', '--all'], ['-u', udid, '-l']]) {
+    try {
+      const { stdout } = await exec('ideviceinstaller', args, { timeout: 8000, maxBuffer: 4 * 1024 * 1024 });
+      const found = parseInstalledWdaBundleId(String(stdout));
+      if (found) return found;
+      // 命令成功但没有 WDA：说明真没装，无需再试其他工具。
+      return null;
+    } catch { /* 语法不兼容或未安装 ideviceinstaller 时尝试下一种方式。 */ }
+  }
+  // 2. 尝试 Xcode devicectl（兼容 iOS 17+ 真机；冷启动较慢，超时放宽到 15 秒）
   try {
-    const { stdout } = await exec('ideviceinstaller', ['-u', udid, '-l'], { timeout: 6000, maxBuffer: 4 * 1024 * 1024 });
-    const found = parseInstalledWdaBundleId(String(stdout));
-    if (found) return found;
-  } catch { /* 未安装 ideviceinstaller 时继续走 devicectl。 */ }
-  // 2. 尝试 Xcode devicectl（兼容 iOS 17+ 真机）
-  try {
-    const { stdout } = await exec('xcrun', ['devicectl', 'device', 'info', 'apps', '--device', udid, '--json-output', '-'], { timeout: 8000, maxBuffer: 8 * 1024 * 1024 });
+    const { stdout } = await exec('xcrun', ['devicectl', 'device', 'info', 'apps', '--device', udid, '--json-output', '-'], { timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
     const found = parseInstalledWdaBundleId(String(stdout));
     if (found) return found;
   } catch { /* devicectl 不可用或设备版本低于 iOS 17 时忽略。 */ }
