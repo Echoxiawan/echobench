@@ -64,6 +64,8 @@ export interface SessionConfig {
   wdaBundleId?: string;
   allowProvisioning?: boolean;
   usePreinstalledWDA?: boolean;
+  /** 预装 WDA 拉起超时（毫秒）；不传时 Appium 侧默认 120000。预装路径应传更小的值以便失效时快速回退。 */
+  wdaLaunchTimeout?: number;
   multiDevice?: boolean;
   skipSourceCache?: boolean;
   systemPort?: number;

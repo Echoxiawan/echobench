@@ -59,7 +59,7 @@ export class AppiumClient {
         if (config.platformVersion) alwaysMatch['appium:platformVersion'] = config.platformVersion;
         alwaysMatch['appium:mjpegServerPort'] = config.mjpegServerPort ?? 9100;
         alwaysMatch['appium:showXcodeLog'] = true;
-        alwaysMatch['appium:wdaLaunchTimeout'] = 120_000;
+        alwaysMatch['appium:wdaLaunchTimeout'] = config.wdaLaunchTimeout ?? 120_000;
         alwaysMatch['appium:wdaStartupRetries'] = 3;
         alwaysMatch['appium:wdaStartupRetryInterval'] = 10_000;
         alwaysMatch['appium:useNewWDA'] = false;
