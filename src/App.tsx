@@ -1502,7 +1502,7 @@ export function App() {
           </summary>
           <div className="advanced-config-body">
             <label>{t('应用路径（可选）')}<input value={config.app ?? ''} onChange={(e) => setConfig({ ...config, app: e.target.value })} placeholder="/path/to/app.apk" /></label>
-            {config.platform === 'android' ? <><label>APP PACKAGE<input value={config.packageName ?? ''} onChange={(e) => setConfig({ ...config, packageName: e.target.value })} placeholder="com.example.app" /></label><label>APP ACTIVITY<input value={config.activity ?? ''} onChange={(e) => setConfig({ ...config, activity: e.target.value })} placeholder=".MainActivity" /></label></> : <>
+            {config.platform === 'android' ? <><label>APP PACKAGE<input value={config.packageName ?? ''} onChange={(e) => setConfig({ ...config, packageName: e.target.value })} placeholder="com.example.app" /></label><label>APP ACTIVITY<input value={config.activity ?? ''} onChange={(e) => setConfig({ ...config, activity: e.target.value })} placeholder={t('留空自动启动主入口')} /></label></> : <>
               <label>{t('BUNDLE ID')}<input value={config.bundleId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, bundleId: e.target.value })} placeholder="com.example.app" /></label>
               <label>{t('XCODE TEAM ID')}<input value={config.xcodeOrgId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, xcodeOrgId: e.target.value })} placeholder="9M49ULVKP2" /></label>
               <label>{t('签名身份')}<input value={config.xcodeSigningId ?? ''} disabled={iosBlocked} onChange={(e) => setConfig({ ...config, xcodeSigningId: e.target.value })} placeholder="Apple Development" /></label>

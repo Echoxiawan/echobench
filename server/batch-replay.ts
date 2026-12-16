@@ -1005,7 +1005,10 @@ export class BatchReplayManager {
     }
 
     const packageName = cfg.packageName?.trim() || script.capabilities.appPackage?.trim();
-    const activity = cfg.activity?.trim() || script.capabilities.appActivity?.trim();
+    // activity 不回退用例 YAML：录制时自动回填的多为 App 内部页面（未声明 exported，外部无法拉起，
+    // 会报 Permission Denial: not exported）。留空应直接走系统主入口（activateApp），
+    // 只有用户显式填写时才启动指定 Activity。
+    const activity = cfg.activity?.trim() || undefined;
     const bundleId = cfg.bundleId?.trim() || script.capabilities.bundleId?.trim();
     const appId = run.platform === 'android' ? packageName : bundleId;
     const mustRestart = previousFailed && cfg.forceRestartOnPreviousFailure;
@@ -1098,7 +1101,17 @@ export class BatchReplayManager {
           const component = activity.includes('/')
             ? activity
             : `${appId}/${activity.startsWith('.') ? `${appId}${activity}` : activity.includes('.') ? activity : `.${activity}`}`;
-          await this.adbExecFn()(device.selection.deviceId, ['shell', 'am', 'start', '-W', '-n', component], 15_000);
+          await this.adbExecFn()(device.selection.deviceId, ['shell', 'am', 'start', '-W', '-n', component], 15_000).catch(async (cause) => {
+            // Activity 未导出（Permission Denial: not exported）等情况无法从外部直达，
+            // 降级为启动 App 主入口，避免整个批次因初始页面配置失败。
+            logger.warn('batch', '指定 Activity 启动失败（可能未导出），降级为启动应用主入口', {
+              deviceId: device.selection.deviceId,
+              appId,
+              activity: component,
+              reason: cause instanceof Error ? cause.message.split('\n')[0] : String(cause),
+            });
+            await driver.activateApp(appId);
+          });
           return;
         }
         await driver.activateApp(appId);

@@ -278,6 +278,72 @@ test('分片均衡模式：4 条用例分摊到 2 台设备且无重复执行', 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test('初始页面 Activity 留空时走系统主入口，不回退用例 YAML 回填的内部页面', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'echobench-batch-launcher-'));
+  try {
+    const drivers = new Map<string, FakeDriver>();
+    const manager = new BatchReplayManager({
+      ensureAppium: async () => undefined,
+      detectSigning: async () => null,
+      video: dummyVideo,
+      defaultReportDir: dir,
+      allocatePorts: async (_p, _u, i) => ({ systemPort: 8200 + i, mjpegServerPort: 7810 + i }),
+      createDriver: (device) => {
+        const d = new FakeDriver(device.deviceId, 20);
+        drivers.set(device.deviceId, d);
+        return d;
+      },
+    });
+    // 模拟录制时自动回填了内部 Activity（未导出，外部拉起会 Permission Denial）的用例
+    const withInternalActivity = (id: string): BatchCaseItem => {
+      const item = makeCase(id, '用例');
+      item.script.capabilities.appActivity = 'com.demo.app/com.demo.app.home.InternalMainActivity';
+      return item;
+    };
+    await manager.start(baseRequest(dir, {
+      devices: [{ deviceId: 'dev-1', name: 'Pixel 1', platform: 'android' }],
+      cases: [withInternalActivity('c1'), withInternalActivity('c2')],
+      initialPage: { strategy: 'restart_app', packageName: 'com.demo.app', activity: '', waitMs: 0, forceRestartOnPreviousFailure: true },
+    }));
+    await manager.waitForIdle();
+    const status = manager.status();
+    assert.equal(status.failedTasks, 0);
+    const d = drivers.get('dev-1')!;
+    // 留空：只走 activate（系统主入口），绝不使用 YAML 里回填的内部 Activity
+    assert.ok(d.actions.filter((a) => a === 'activate:com.demo.app').length >= 2);
+    assert.equal(d.actions.some((a) => a.startsWith('startActivity:')), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+test('初始页面显式填写 Activity 时仍按指定页面启动', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'echobench-batch-activity-'));
+  try {
+    const drivers = new Map<string, FakeDriver>();
+    const manager = new BatchReplayManager({
+      ensureAppium: async () => undefined,
+      detectSigning: async () => null,
+      video: dummyVideo,
+      defaultReportDir: dir,
+      allocatePorts: async (_p, _u, i) => ({ systemPort: 8200 + i, mjpegServerPort: 7810 + i }),
+      createDriver: (device) => {
+        const d = new FakeDriver(device.deviceId, 20);
+        drivers.set(device.deviceId, d);
+        return d;
+      },
+    });
+    await manager.start(baseRequest(dir, {
+      devices: [{ deviceId: 'dev-1', name: 'Pixel 1', platform: 'android' }],
+      cases: [makeCase('c1', '用例')],
+      initialPage: { strategy: 'restart_app', packageName: 'com.demo.app', activity: '.SplashActivity', waitMs: 0, forceRestartOnPreviousFailure: true },
+    }));
+    await manager.waitForIdle();
+    assert.equal(manager.status().failedTasks, 0);
+    assert.ok(drivers.get('dev-1')!.actions.some((a) => a === 'startActivity:com.demo.app/.SplashActivity'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('单条保存与第三方 API 推送互不干扰：接口失败不阻塞落盘与后续用例，且支持重试上报', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'echobench-batch-webhook-'));

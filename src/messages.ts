@@ -637,6 +637,7 @@ const enUS: Record<string, string> = {
   '执行统一前置脚本（Setup YAML）': 'Run unified setup script (Setup YAML)',
   '仅拉起应用前台（不重置页面）': 'Bring app to foreground only (No reset)',
   '留空则读取用例 YAML 配置': 'Leave blank to use YAML capabilities',
+  '留空自动启动主入口': 'Leave blank to auto-launch the main entry',
   'DeepLink 地址': 'DeepLink URL',
   '已加载：{name}': 'Loaded: {name}',
   '未加载前置 YAML': 'No setup YAML loaded',

@@ -796,7 +796,7 @@ export function BatchWorkspace({
                       <input
                         value={initialPage.activity ?? ''}
                         disabled={active}
-                        placeholder=".MainActivity"
+                        placeholder={t('留空自动启动主入口')}
                         onChange={(event) => setInitialPage((old) => ({ ...old, activity: event.target.value }))}
                       />
                     </label>
