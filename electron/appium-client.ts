@@ -665,7 +665,7 @@ export class AppiumClient {
     ]);
   }
 
-  private async elementRect(elementId: string): Promise<Rect> {
+  async elementRect(elementId: string): Promise<Rect> {
     return this.request<Rect>('GET', this.path(`/element/${elementId}/rect`));
   }
 

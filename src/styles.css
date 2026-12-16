@@ -1394,6 +1394,29 @@ label {
   color: var(--text-secondary);
 }
 
+.step-delay-before {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+.step-delay-before .delay-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.step-delay-before .delay-input input[type="number"] {
+  height: 30px;
+  width: 110px;
+  font-size: 11.5px;
+}
+.step-delay-before .delay-input em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .replay-settings-grid input[type="checkbox"] {
   width: 14px;
   height: 14px;

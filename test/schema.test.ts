@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseScript, stringifyExportScript, stringifyScript } from '../electron/script.js';
+import { parseScript, stringifyExportScript, stringifyScript, validateScript } from '../electron/script.js';
 import { defaultReplaySettings } from '../src/types.js';
 
 const legacyYaml = `version: 1
@@ -321,4 +321,55 @@ steps:
     assert.deepEqual(swipeStep.startRatio, { xRatio: 0.5, yRatio: 0.8 });
     assert.deepEqual(swipeStep.endRatio, { xRatio: 0.5, yRatio: 0.2 });
   }
+});
+
+test('带元素锚点的滑动步骤通过 schema 校验并保留 target', () => {
+  const parsed = validateScript({
+    version: 1,
+    name: '滑动锚定',
+    platform: 'android',
+    capabilities: { appPackage: 'com.demo.app' },
+    steps: [
+      {
+        id: 's1',
+        action: 'swipe',
+        description: '右滑条目',
+        direction: 'right',
+        duration: 1455,
+        start: { x: 107, y: 814 },
+        end: { x: 546, y: 819 },
+        startRatio: { xRatio: 0.0991, yRatio: 0.3358 },
+        endRatio: { xRatio: 0.5056, yRatio: 0.3379 },
+        target: { locator: { strategy: 'id', value: 'com.demo.app:id/row' }, bounds: { x: 0, y: 780, width: 1080, height: 140 } },
+      },
+    ],
+  });
+  const step = parsed.steps[0];
+  assert.equal(step.action, 'swipe');
+  if (step.action === 'swipe') {
+    assert.equal(step.target?.locator?.value, 'com.demo.app:id/row');
+    assert.deepEqual(step.target?.bounds, { x: 0, y: 780, width: 1080, height: 140 });
+  }
+});
+
+test('delayBefore 校验：合法值保留、超范围拒绝、缺省兼容旧 YAML', () => {
+  const base = {
+    version: 1 as const,
+    name: '延迟',
+    platform: 'android' as const,
+    capabilities: { appPackage: 'com.demo.app' },
+  };
+  const swipe = { id: 's1', action: 'swipe' as const, description: '滑', direction: 'up' as const, duration: 520, startRatio: { xRatio: 0.5, yRatio: 0.8 }, endRatio: { xRatio: 0.5, yRatio: 0.2 } };
+  // 合法值
+  const withDelay = validateScript({ ...base, steps: [{ ...swipe, delayBefore: 1500 }] });
+  assert.equal(withDelay.steps[0].delayBefore, 1500);
+  // 0 等价于不等待
+  const withZero = validateScript({ ...base, steps: [{ ...swipe, delayBefore: 0 }] });
+  assert.equal(withZero.steps[0].delayBefore, 0);
+  // 缺省（旧 YAML）通过且为 undefined
+  const withoutDelay = validateScript({ ...base, steps: [swipe] });
+  assert.equal(withoutDelay.steps[0].delayBefore, undefined);
+  // 超范围拒绝
+  assert.throws(() => validateScript({ ...base, steps: [{ ...swipe, delayBefore: 10001 }] }));
+  assert.throws(() => validateScript({ ...base, steps: [{ ...swipe, delayBefore: -1 }] }));
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AlertTriangle, Bug, CheckCircle2, ChevronDown, ChevronRight, CircleHelp, CircleStop, Code2, Copy, Crosshair, Download, FileInput, FileSpreadsheet, FileText, FolderGit2, FolderOpen, GripVertical, Hand, Keyboard, Languages, Layers, LayoutGrid, MonitorSmartphone, MousePointerClick, Pencil, Play, Radio, RefreshCw, Save, Send, Settings2, Smartphone, Sparkles, Stethoscope, Trash2, Unplug, Undo2, Video, VideoOff, Wifi, WifiOff, X, XCircle, ZoomIn, ZoomOut } from 'lucide-react';
-import type { AiConfig, AppInfo, Device, DoctorReport, ElementTreeResponse, KeyName, Locator, LocatorStrategy, MultiAction, MultiActionResult, MultiDeviceSelection, MultiDeviceStatus, MultiSessionStatus, Platform, ProjectScript, RecordedTap, ReplayActivity, ReplaySettings, ReplayStepResult, SessionConfig, SessionState, Step, SystemInfo, Target, TargetMode, TextMatch, WaitCondition } from './types';
+import type { AiConfig, AppInfo, Device, DoctorReport, ElementTreeResponse, KeyName, Locator, LocatorStrategy, MultiAction, MultiActionResult, MultiDeviceSelection, MultiDeviceStatus, MultiSessionStatus, Platform, Point, ProjectScript, RatioPoint, RecordedTap, ReplayActivity, ReplaySettings, ReplayStepResult, SessionConfig, SessionState, Step, SystemInfo, Target, TargetMode, TextMatch, WaitCondition } from './types';
 import { BatchWorkspace } from './BatchWorkspace';
 import { ScriptRepoModal } from './ScriptRepoModal';
 import { buildConnectionDiagnostic, type ConnectionDiagnostic } from './connection-diagnostic';
@@ -777,7 +777,7 @@ export function App() {
     void runTask('执行滑动…', async () => {
       await commitTyping();
       await window.studio.swipe(direction, duration, start, end);
-      if (recording) setSteps((old) => [...old, { id: uid(), action: 'swipe', direction, duration, startRatio, endRatio, description: t('{direction}滑 {distance}px', { direction: t(directionName(direction)), distance }) }]);
+      if (recording) recordSwipeStep({ direction, duration, start, end, startRatio, endRatio });
     });
     setTimeout(() => { suppressTapRef.current = false; }, 0);
   };
@@ -807,12 +807,30 @@ export function App() {
     if (!session) throw new Error('请先连接设备');
     await commitTyping();
     const points = defaultSwipePoints(direction, session.width, session.height);
-    const distance = Math.round(Math.hypot(points.end.x - points.start.x, points.end.y - points.start.y));
     const startRatio = { xRatio: Number((points.start.x / session.width).toFixed(4)), yRatio: Number((points.start.y / session.height).toFixed(4)) };
     const endRatio = { xRatio: Number((points.end.x / session.width).toFixed(4)), yRatio: Number((points.end.y / session.height).toFixed(4)) };
     await window.studio.swipe(direction, 520, points.start, points.end);
-    if (recording) setSteps((old) => [...old, { id: uid(), action: 'swipe', direction, duration: 520, startRatio, endRatio, description: t('{direction}滑 {distance}px', { direction: t(directionName(direction)), distance }) }]);
+    if (recording) recordSwipeStep({ direction, duration: 520, start: points.start, end: points.end, startRatio, endRatio });
   });
+  /** 录制滑动步骤：保存像素与比例坐标，并异步 inspect 起点命中的元素作为锚点，回放时按元素当前位置起滑。 */
+  const recordSwipeStep = (input: { direction: 'up' | 'down' | 'left' | 'right'; duration: number; start: Point; end: Point; startRatio: RatioPoint; endRatio: RatioPoint }) => {
+    const step: SwipeStep = {
+      id: uid(),
+      action: 'swipe',
+      direction: input.direction,
+      duration: input.duration,
+      start: input.start,
+      end: input.end,
+      startRatio: input.startRatio,
+      endRatio: input.endRatio,
+      description: t('{direction}滑 {distance}px', { direction: t(directionName(input.direction)), distance: Math.round(Math.hypot(input.end.x - input.start.x, input.end.y - input.start.y)) }),
+    };
+    setSteps((old) => [...old, step]);
+    void window.studio.inspect(input.start.x, input.start.y).then((recorded) => {
+      if (!recorded.target?.locator) return;
+      setSteps((old) => old.map((item) => (item.id === step.id && item.action === 'swipe' ? { ...item, target: recorded.target } : item)));
+    }).catch(() => undefined);
+  };
   const addBack = () => runTask('执行返回…', async () => { await commitTyping(); await window.studio.back(); if (recording) setSteps((old) => [...old, { id: uid(), action: 'back', description: '返回上一页' }]); });
   const runGesture = (gesture: 'doubleTap' | 'longPress' | 'pinchOut' | 'pinchIn') => runTask('执行手势…', async () => {
     if (!session) throw new Error('请先连接设备');
@@ -1844,6 +1862,25 @@ export function App() {
             {!selectedStep.startRatio && selectedStep.start && <KeyValue name={t('起点')} value={`${selectedStep.start.x}, ${selectedStep.start.y}`} />}
             {!selectedStep.endRatio && selectedStep.end && <KeyValue name={t('终点')} value={`${selectedStep.end.x}, ${selectedStep.end.y}`} />}
           </>}
+          <label className="step-delay-before" title={t('执行此步骤前固定等待，用于等动画或页面跳转完成；0 表示不等待，最高 10000ms')}>
+            {t('执行前等待')}
+            <span className="delay-input">
+              <input
+                type="number"
+                min={0}
+                max={10000}
+                step={100}
+                value={selectedStep.delayBefore ?? 0}
+                disabled={replaying}
+                onChange={(event) => {
+                  const value = clampNumber(event.target.value, 0, 10000);
+                  const stepId = selectedStep.id;
+                  setSteps((old) => old.map((s) => (s.id === stepId ? { ...s, delayBefore: value > 0 ? value : undefined } as Step : s)));
+                }}
+              />
+              <em>ms</em>
+            </span>
+          </label>
           {noteEdit
               ? <LabelEditor name={t('备注')} allowEmpty value={noteEdit.value} onChange={(value) => setNoteEdit({ value })} onApply={applyNoteEdit} onCancel={() => setNoteEdit(null)} />
               : <KeyValue name={t('备注')} value={selectedStep.note ?? '—'} copy={selectedStep.note} onEdit={() => startEditNote(selectedStep)} />}

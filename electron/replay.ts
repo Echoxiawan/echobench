@@ -25,6 +25,7 @@ export interface ReplayAdapter {
   findElement(locator: Locator): Promise<string | null>;
   findElements(locator: Locator): Promise<string[]>;
   elementReady(elementId: string): Promise<{ displayed: boolean; enabled: boolean }>;
+  elementRect(elementId: string): Promise<{ x: number; y: number; width: number; height: number } | null>;
   elementValue(elementId: string): Promise<{ text: string | null; password: boolean }>;
   elementAttribute(elementId: string, name: string): Promise<string>;
   click(elementId: string): Promise<void>;
@@ -123,6 +124,13 @@ async function runStep(adapter: ReplayAdapter, step: Step, index: number, settin
   const startedAt = Date.now();
   let attempts = 0;
   let waited = 0;
+
+  // 执行前固定等待（不计入步骤 timeout，也不触发重试），用于等动画/页面跳转完成等场景。
+  if (step.delayBefore && step.delayBefore > 0) {
+    emitActivity(emit, index, 'waiting', `执行前等待 ${step.delayBefore}ms…`, 1, policy.retries + 1, startedAt);
+    await delay(step.delayBefore, signal);
+    waited += step.delayBefore;
+  }
 
   if (step.action === 'wait') {
     emitActivity(emit, index, 'waiting', describeWait(step), 1, 1, startedAt);
@@ -290,7 +298,10 @@ async function executeAction(adapter: ReplayAdapter, step: Step, prepared: Prepa
       throw new Error('输入步骤既没有控件定位器，也没有可用相对坐标');
     }
   } else if (step.action === 'swipe') {
-    await adapter.swipe(step);
+    // 元素锚定滑动：录制时起点命中的元素存在 target 时，先定位该元素当前位置，
+    // 再按相同相对偏移起滑，避免页面布局漂移（banner 高度变化、列表排序变化）导致滑错元素。
+    const anchored = prepared.elementId ? await anchorSwipeToElement(adapter, step, prepared.elementId) : null;
+    await adapter.swipe(anchored ?? step);
   } else if (step.action === 'back') {
     await adapter.back();
   }
@@ -301,6 +312,46 @@ async function verifyInput(adapter: ReplayAdapter, step: Extract<Step, { action:
   const value = await adapter.elementValue(elementId);
   if (value.password || value.text === null) return;
   if (value.text !== step.value) throw new Error(`输入校验失败：期望「${truncate(step.value)}」，实际「${truncate(value.text)}」`);
+}
+
+/**
+ * 把滑动起点锚定到元素当前位置：
+ * 用录制触点相对录制时元素 bounds 的偏移比例，映射到元素当前 rect 得到新起点；
+ * 滑动位移按比例差映射到当前屏幕（分辨率自适应）。信息不足时返回 null，走原始坐标逻辑。
+ */
+async function anchorSwipeToElement(adapter: ReplayAdapter, step: SwipeStep, elementId: string): Promise<SwipeStep | null> {
+  const recordedBounds = step.target?.bounds;
+  if (!recordedBounds || recordedBounds.width <= 0 || recordedBounds.height <= 0) return null;
+  const rect = await adapter.elementRect(elementId).catch(() => null);
+  if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+  const session = adapter.session();
+  // 录制触点（像素）：优先显式 start；否则用比例按当前屏幕换算（同设备录制回放时即录制坐标，跨分辨率为一阶近似）。
+  const startPx = step.start ?? (step.startRatio
+    ? { x: step.startRatio.xRatio * session.width, y: step.startRatio.yRatio * session.height }
+    : null);
+  if (!startPx) return null;
+  const offsetX = (startPx.x - recordedBounds.x) / recordedBounds.width;
+  const offsetY = (startPx.y - recordedBounds.y) / recordedBounds.height;
+  const start = {
+    x: Math.max(0, Math.round(rect.x + offsetX * rect.width)),
+    y: Math.max(0, Math.round(rect.y + offsetY * rect.height)),
+  };
+  let dx: number;
+  let dy: number;
+  if (step.startRatio && step.endRatio) {
+    dx = (step.endRatio.xRatio - step.startRatio.xRatio) * session.width;
+    dy = (step.endRatio.yRatio - step.startRatio.yRatio) * session.height;
+  } else if (step.start && step.end) {
+    dx = step.end.x - step.start.x;
+    dy = step.end.y - step.start.y;
+  } else {
+    return null;
+  }
+  const end = {
+    x: Math.max(0, Math.round(start.x + dx)),
+    y: Math.max(0, Math.round(start.y + dy)),
+  };
+  return { ...step, start, end, startRatio: undefined, endRatio: undefined };
 }
 
 async function waitForCondition(adapter: ReplayAdapter, step: Extract<Step, { action: 'wait' }>, policy: Required<StepPolicy>, notify: (text: string) => void, signal?: AbortSignal): Promise<void> {

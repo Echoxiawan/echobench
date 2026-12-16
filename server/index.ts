@@ -762,6 +762,7 @@ async function replay(script: ProjectScript, startIndex = 0): Promise<ReplayRepo
     findElement: (locator) => client.findElementId(locator),
     findElements: (locator) => client.findElementIds(locator),
     elementReady: (elementId) => client.elementReady(elementId),
+    elementRect: (elementId) => client.elementRect(elementId).catch(() => null),
     elementValue: (elementId) => client.elementValue(elementId),
     elementAttribute: (elementId, name) => client.elementAttribute(elementId, name),
     click: (elementId) => client.clickElement(elementId),

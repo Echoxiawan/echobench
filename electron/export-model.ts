@@ -26,6 +26,8 @@ export interface PlannedStep {
   match?: string;
   timeout?: number;
   policy: ExportPolicy;
+  /** 执行此步骤前的固定等待（毫秒），0/缺省表示不等待。 */
+  delayBefore?: number;
 }
 
 export interface ScriptPlan {
@@ -152,6 +154,7 @@ function planStep(step: Step, settings: ReplaySettings): PlannedStep {
     locator: target?.locator,
     policy: planPolicy(policy),
     coordinate: target?.coordinate,
+    delayBefore: step.delayBefore,
   };
   if (step.action === 'input') return { ...base, value: step.value, clearFirst: step.clearFirst, secret: step.secret };
   if (step.action === 'swipe') return { ...base, direction: step.direction, duration: step.duration, start: step.start, end: step.end, startRatio: step.startRatio, endRatio: step.endRatio };

@@ -47,7 +47,8 @@ ${caps || '    // 无额外 capabilities'}
 
   record Step(String action, String description, String mode, Loc locator, double[] coordinate, int[] start, int[] end,
               double[] startRatio, double[] endRatio, String value, boolean clearFirst, boolean secret, String direction,
-              int duration, double scale, String condition, String expect, String match, int timeout, Policy policy) {}
+              int duration, double scale, String condition, String expect, String match, int timeout, Policy policy,
+              int delayBefore) {}
 
   static final List<Step> STEPS = List.of(
   ${steps}
@@ -74,6 +75,10 @@ ${caps || '    // 无额外 capabilities'}
       boolean pageDirty = false;
       for (Step step : STEPS) {
         Policy policy = step.policy();
+        if (step.delayBefore() > 0) {
+          System.out.println("执行前等待 " + step.delayBefore() + "ms…");
+          Thread.sleep(step.delayBefore());
+        }
         if ("wait".equals(step.action())) {
           System.out.println("等待：" + step.description());
           waitCondition(driver, step, policy);
@@ -472,6 +477,7 @@ function stepJava(step: PlannedStep): string {
     nullable(step.match),
     String(step.timeout ?? 0),
     `new Policy(${policy.timeout}, ${policy.settleTimeout}, ${policy.retries}, ${policy.retryDelay}, ${policy.pollInterval}, ${policy.settle}, ${policy.verify})`,
+    String(step.delayBefore ?? 0),
   ];
   return `new Step(${args.join(', ')})`;
 }

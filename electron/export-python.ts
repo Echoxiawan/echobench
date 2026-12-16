@@ -297,6 +297,10 @@ def main():
         page_dirty = False
         for step in STEPS:
             policy = step["policy"]
+            delay_before = step.get("delayBefore") or 0
+            if delay_before > 0:
+                print("执行前等待 %dms…" % delay_before)
+                time.sleep(delay_before / 1000)
             if step["action"] == "wait":
                 print("等待：" + step["description"])
                 wait_condition(driver, step, policy)

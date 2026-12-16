@@ -37,7 +37,7 @@ const policy = z.object({
   coordinateFallback: z.boolean().optional(),
   locatorFallback: z.boolean().optional(),
 });
-const common = { id: z.string().min(1), description: z.string(), note: z.string().max(500).optional(), policy: policy.optional() };
+const common = { id: z.string().min(1), description: z.string(), note: z.string().max(500).optional(), policy: policy.optional(), delayBefore: z.number().int().min(0).max(10000).optional() };
 const step = z.discriminatedUnion('action', [
   z.object({ ...common, action: z.literal('tap'), target }),
   z.object({ ...common, action: z.literal('doubleTap'), target }),
@@ -53,6 +53,7 @@ const step = z.discriminatedUnion('action', [
     end: z.object({ x: z.number().int().nonnegative(), y: z.number().int().nonnegative() }).optional(),
     startRatio: ratioPoint.optional(),
     endRatio: ratioPoint.optional(),
+    target: target.optional(),
   }),
   z.object({ ...common, action: z.literal('back') }),
   z.object({

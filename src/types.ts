@@ -41,14 +41,14 @@ export interface StepPolicy {
   coordinateFallback?: boolean;
   locatorFallback?: boolean;
 }
-interface StepBase { id: string; description: string; note?: string; policy?: StepPolicy }
+interface StepBase { id: string; description: string; note?: string; policy?: StepPolicy; /** 执行此步骤前的固定等待（毫秒），0/缺省表示不等待，最高 10000。 */ delayBefore?: number }
 export type Step =
   | (StepBase & { action: 'tap'; target: Target })
   | (StepBase & { action: 'doubleTap'; target: Target })
   | (StepBase & { action: 'longPress'; target: Target; duration: number })
   | (StepBase & { action: 'pinch'; direction: 'in' | 'out'; scale: number; duration: number; target?: Target })
   | (StepBase & { action: 'input'; target: Target; value: string; clearFirst: boolean; secret?: boolean })
-  | (StepBase & { action: 'swipe'; direction: 'up' | 'down' | 'left' | 'right'; duration: number; start?: Point; end?: Point; startRatio?: RatioPoint; endRatio?: RatioPoint })
+  | (StepBase & { action: 'swipe'; direction: 'up' | 'down' | 'left' | 'right'; duration: number; start?: Point; end?: Point; startRatio?: RatioPoint; endRatio?: RatioPoint; target?: Target })
   | (StepBase & { action: 'back' })
   | (StepBase & { action: 'wait'; target?: Target; condition?: WaitCondition; expect?: string; match?: TextMatch; timeout: number });
 export interface SessionConfig {

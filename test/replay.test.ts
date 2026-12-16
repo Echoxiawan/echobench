@@ -10,8 +10,10 @@ interface FakeElement { id: string; displayed: boolean; enabled: boolean; text: 
 class FakeAdapter implements ReplayAdapter {
   matches = new Map<string, string[]>();
   elements = new Map<string, FakeElement>();
+  rects = new Map<string, { x: number; y: number; width: number; height: number }>();
   clicks: string[] = [];
   gestures: string[] = [];
+  swipes: Array<{ start?: { x: number; y: number }; end?: { x: number; y: number }; startRatio?: unknown; endRatio?: unknown }> = [];
   failGesture = false;
 
   session() { return { sessionId: 'session', width: 1080, height: 1920, platform: 'android' as const }; }
@@ -32,7 +34,8 @@ class FakeAdapter implements ReplayAdapter {
   async doubleTap() { this.gestures.push('doubleTap'); if (this.failGesture) throw new Error('手势失败'); }
   async longPress() { this.gestures.push('longPress'); }
   async pinch() { this.gestures.push('pinch'); }
-  async swipe() { this.gestures.push('swipe'); }
+  async elementRect(id: string) { return this.rects.get(id) ?? null; }
+  async swipe(step: Extract<Step, { action: 'swipe' }>) { this.gestures.push('swipe'); this.swipes.push({ start: step.start, end: step.end, startRatio: step.startRatio, endRatio: step.endRatio }); }
   async back() { this.gestures.push('back'); }
   async pageSource() { return 'stable-page'; }
   async currentApp() { return 'com.other'; }
@@ -162,6 +165,94 @@ test('从指定步骤开始回放时跳过前面的步骤', async () => {
   assert.equal(report.results[0].status, 'skipped');
   assert.equal(report.results[1].status, 'passed');
   assert.deepEqual(adapter.clicks, ['e2']);
+});
+
+test('滑动锚定元素：按元素当前位置与录制相对偏移起滑', async () => {
+  const adapter = new FakeAdapter();
+  const item = locator('id', 'list-item');
+  adapter.matches.set(locatorKey(item), ['row-1']);
+  adapter.elements.set('row-1', { id: 'row-1', displayed: true, enabled: true, text: '', attrs: {} });
+  // 回放时元素位置下移了 100px（banner 变高）：录制 bounds y=780，当前 rect y=880
+  adapter.rects.set('row-1', { x: 0, y: 880, width: 1080, height: 140 });
+  const step: Step = {
+    id: 's1',
+    action: 'swipe',
+    description: '右滑条目',
+    direction: 'right',
+    duration: 1455,
+    // 录制触点 (107, 814) 相对录制 bounds (0, 780, 1080, 140) 的偏移约 (0.099, 0.243)
+    start: { x: 107, y: 814 },
+    end: { x: 546, y: 819 },
+    startRatio: { xRatio: 0.0991, yRatio: 0.3358 },
+    endRatio: { xRatio: 0.5056, yRatio: 0.3379 },
+    target: { locator: item, bounds: { x: 0, y: 780, width: 1080, height: 140 } },
+  };
+  const report = await runReplay(adapter, script([step]), () => undefined);
+  assert.equal(report.status, 'passed', report.results[0].message ?? '');
+  assert.equal(adapter.swipes.length, 1);
+  const swipe = adapter.swipes[0];
+  // 起点应锚定到元素当前位置：y ≈ 880 + 0.243×140 ≈ 914，而不是原始 814
+  assert.ok(swipe.start, '锚定后应使用绝对坐标');
+  assert.equal(swipe.start!.x, Math.round(0 + ((107 - 0) / 1080) * 1080));
+  assert.equal(swipe.start!.y, Math.round(880 + ((814 - 780) / 140) * 140));
+  // 位移按比例差保持：dx = (0.5056-0.0991)×1080 ≈ 439
+  assert.equal(swipe.end!.x - swipe.start!.x, Math.round((0.5056 - 0.0991) * 1080));
+  // 比例坐标已被替换为绝对坐标，避免下游二次换算
+  assert.equal(swipe.startRatio, undefined);
+  assert.equal(swipe.endRatio, undefined);
+});
+
+test('滑动无元素锚点时保持原始坐标行为', async () => {
+  const adapter = new FakeAdapter();
+  const step: Step = {
+    id: 's1',
+    action: 'swipe',
+    description: '上滑',
+    direction: 'up',
+    duration: 520,
+    startRatio: { xRatio: 0.5, yRatio: 0.8 },
+    endRatio: { xRatio: 0.5, yRatio: 0.2 },
+  };
+  const report = await runReplay(adapter, script([step]), () => undefined);
+  assert.equal(report.status, 'passed');
+  assert.deepEqual(adapter.swipes[0].startRatio, { xRatio: 0.5, yRatio: 0.8 });
+});
+
+test('delayBefore 在步骤执行前固定等待且计入 waited', async () => {
+  const adapter = new FakeAdapter();
+  const step: Step = {
+    id: 's1',
+    action: 'swipe',
+    description: '上滑',
+    direction: 'up',
+    duration: 520,
+    startRatio: { xRatio: 0.5, yRatio: 0.8 },
+    endRatio: { xRatio: 0.5, yRatio: 0.2 },
+    delayBefore: 120,
+  };
+  const startedAt = Date.now();
+  const report = await runReplay(adapter, script([step]), () => undefined);
+  const elapsed = Date.now() - startedAt;
+  assert.equal(report.status, 'passed');
+  assert.ok(elapsed >= 110, `应至少等待 120ms，实际 ${elapsed}ms`);
+  assert.ok((report.results[0].waited ?? 0) >= 120, 'waited 应包含 delayBefore');
+});
+
+test('缺省 delayBefore 的旧用例不等待直接执行', async () => {
+  const adapter = new FakeAdapter();
+  const step: Step = {
+    id: 's1',
+    action: 'swipe',
+    description: '上滑',
+    direction: 'up',
+    duration: 520,
+    startRatio: { xRatio: 0.5, yRatio: 0.8 },
+    endRatio: { xRatio: 0.5, yRatio: 0.2 },
+  };
+  const startedAt = Date.now();
+  const report = await runReplay(adapter, script([step]), () => undefined);
+  assert.equal(report.status, 'passed');
+  assert.ok(Date.now() - startedAt < 100, '缺省 delayBefore 不应引入额外等待');
 });
 
 test('前台应用不匹配时在第一步失败', async () => {
