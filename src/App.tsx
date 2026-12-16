@@ -776,8 +776,10 @@ export function App() {
     const endRatio = { xRatio: Number((end.x / session.width).toFixed(4)), yRatio: Number((end.y / session.height).toFixed(4)) };
     void runTask('执行滑动…', async () => {
       await commitTyping();
+      // 锚点必须先于滑动取：滑动会改变页面，事后 inspect 拿到的是滑动后落在起点的其他元素。
+      const anchor = recording ? await window.studio.inspect(start.x, start.y).then((recorded) => recorded.target).catch(() => undefined) : undefined;
       await window.studio.swipe(direction, duration, start, end);
-      if (recording) recordSwipeStep({ direction, duration, start, end, startRatio, endRatio });
+      if (recording) recordSwipeStep({ direction, duration, start, end, startRatio, endRatio, anchor });
     });
     setTimeout(() => { suppressTapRef.current = false; }, 0);
   };
@@ -809,11 +811,13 @@ export function App() {
     const points = defaultSwipePoints(direction, session.width, session.height);
     const startRatio = { xRatio: Number((points.start.x / session.width).toFixed(4)), yRatio: Number((points.start.y / session.height).toFixed(4)) };
     const endRatio = { xRatio: Number((points.end.x / session.width).toFixed(4)), yRatio: Number((points.end.y / session.height).toFixed(4)) };
+    // 同样先取锚点再执行滑动，避免锚到滑动后的页面元素。
+    const anchor = recording ? await window.studio.inspect(points.start.x, points.start.y).then((recorded) => recorded.target).catch(() => undefined) : undefined;
     await window.studio.swipe(direction, 520, points.start, points.end);
-    if (recording) recordSwipeStep({ direction, duration: 520, start: points.start, end: points.end, startRatio, endRatio });
+    if (recording) recordSwipeStep({ direction, duration: 520, start: points.start, end: points.end, startRatio, endRatio, anchor });
   });
-  /** 录制滑动步骤：保存像素与比例坐标，并异步 inspect 起点命中的元素作为锚点，回放时按元素当前位置起滑。 */
-  const recordSwipeStep = (input: { direction: 'up' | 'down' | 'left' | 'right'; duration: number; start: Point; end: Point; startRatio: RatioPoint; endRatio: RatioPoint }) => {
+  /** 录制滑动步骤：保存像素与比例坐标；anchor 是滑动前起点命中的元素，作为回放时的位置锚点。 */
+  const recordSwipeStep = (input: { direction: 'up' | 'down' | 'left' | 'right'; duration: number; start: Point; end: Point; startRatio: RatioPoint; endRatio: RatioPoint; anchor?: Target }) => {
     const step: SwipeStep = {
       id: uid(),
       action: 'swipe',
@@ -823,13 +827,10 @@ export function App() {
       end: input.end,
       startRatio: input.startRatio,
       endRatio: input.endRatio,
+      ...(input.anchor?.locator ? { target: input.anchor } : {}),
       description: t('{direction}滑 {distance}px', { direction: t(directionName(input.direction)), distance: Math.round(Math.hypot(input.end.x - input.start.x, input.end.y - input.start.y)) }),
     };
     setSteps((old) => [...old, step]);
-    void window.studio.inspect(input.start.x, input.start.y).then((recorded) => {
-      if (!recorded.target?.locator) return;
-      setSteps((old) => old.map((item) => (item.id === step.id && item.action === 'swipe' ? { ...item, target: recorded.target } : item)));
-    }).catch(() => undefined);
   };
   const addBack = () => runTask('执行返回…', async () => { await commitTyping(); await window.studio.back(); if (recording) setSteps((old) => [...old, { id: uid(), action: 'back', description: '返回上一页' }]); });
   const runGesture = (gesture: 'doubleTap' | 'longPress' | 'pinchOut' | 'pinchIn') => runTask('执行手势…', async () => {
