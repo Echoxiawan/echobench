@@ -83,13 +83,15 @@ EchoBench.app / EchoBench.exe
 
 更新源为 GitHub Releases：<https://github.com/Echoxiawan/echobench/releases>
 
-- 启动后 8 秒检查一次；
-- 进程持续运行时每 24 小时检查一次；
-- 菜单和“检查更新”入口可手动检查；
-- 优先读取 GitHub Releases Atom，避免匿名 API 每小时 60 次的限流；Atom 不可用时才降级到 API；
+更新流程为“手动检查 → 手动下载 → 手动安装重启”三段式，每一步都由用户主动触发，不会后台自动检查、下载或安装：
+
+- 通过菜单“检查更新…”手动检查；
+- 优先读取 GitHub Releases Atom，避免匿名 API 每小时 60 次的限流；Atom 不可用时才降级到 API；需要下载直链和 sha256 digest 时再从 GitHub Releases API 补齐；
 - 所有平台发现新版本后都会弹窗显示版本、发布说明和对应平台下载地址；
-- 用户点击“打开下载页”后由浏览器下载安装包并手动安装；
-- 不执行就地更新，不改 `userData`，不执行 npm install，不修改系统工具。
+- macOS 提供“下载更新”：应用内下载 DMG、按 GitHub digest 校验 sha256、挂载并暂存新版 `EchoBench.app`，下载完成后由用户手动点击“安装并重启”；安装脚本会等待旧进程退出、替换当前应用、移除 quarantine 并重新打开；同版本已下载时下次检查直接提示安装，不重复下载；
+- 其他平台或没有可用 DMG 时，点击“打开下载页”由浏览器下载安装包并手动安装；
+- DMG 内附带 `Install EchoBench.command` 作为兜底：双击后自动退出旧版、将 `EchoBench.app` 安装到“应用程序”、移除 quarantine 并打开；
+- 不自动执行就地更新，不改 `userData` 中业务数据，不执行 npm install，不修改系统工具。
 
 发布 tag：
 
@@ -106,10 +108,10 @@ GitHub Actions 会构建 Windows/macOS/Linux 包并上传到 Release。版本号
 
 当前版本默认**不签名**，目标是先保证应用可以运行：
 
-- macOS：生成未签名 DMG。首次打开需要右键 → 打开，或移除 quarantine；不启用 macOS 自动更新。
+- macOS：生成未签名 DMG（内含 `Install EchoBench.command` 兜底安装脚本）。首次打开需要右键 → 打开，或运行安装脚本/移除 quarantine；不启用静默自动更新，仅在用户主动确认“安装并重启”后才替换应用。
 - Windows：生成未签名安装包，可能出现 SmartScreen“未知发布者”提示。
 - Linux：生成未签名 AppImage，可正常使用。
-- 在线更新：所有平台统一检查 GitHub Releases；有更新时提示并打开对应平台安装包的下载地址，不做就地自动更新。
+- 在线更新：手动检查 GitHub Releases；macOS 支持应用内下载与用户确认后安装重启，其他平台提示并打开对应平台安装包下载地址。
 
 macOS 手动放行：
 

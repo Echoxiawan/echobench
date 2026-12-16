@@ -83,13 +83,15 @@ EchoBench.app / EchoBench.exe
 
 Updates come from GitHub Releases: <https://github.com/Echoxiawan/echobench/releases>
 
-- checks once 8 seconds after startup;
-- checks every 24 hours while the process stays alive;
-- manual check from the menu and the update entry;
-- reads the GitHub Releases Atom feed first to avoid the anonymous API limit of 60 requests per hour, falling back to the API only when needed;
+Updates follow a manual three-step flow — check, download, then install and restart — and every step is triggered by the user; nothing checks, downloads, or installs in the background:
+
+- check manually from the menu ("Check for updates…");
+- reads the GitHub Releases Atom feed first to avoid the anonymous API limit of 60 requests per hour, falling back to the API only when needed; the GitHub Releases API is used to fill in asset download URLs and the sha256 digest;
 - every platform shows the version, release notes, and a platform-specific download URL when an update exists;
-- clicking "Open download page" opens the installer download in the browser for manual installation;
-- no in-place update, no `userData` changes, no npm install, and no system tool changes.
+- macOS offers "Download update": the app downloads the DMG, verifies its sha256 against the GitHub digest, mounts it and stages the new `EchoBench.app`; after the download finishes, the user explicitly clicks "Install and restart"; the install script waits for old processes to exit, replaces the app, removes quarantine, and reopens it; a staged version of the same release is offered for installation again without re-downloading;
+- on other platforms or when no DMG is available, clicking "Open download page" opens the installer download in the browser for manual installation;
+- each DMG includes `Install EchoBench.command` as a fallback: double-clicking it quits the old version, installs `EchoBench.app` into Applications, removes quarantine, and opens it;
+- no automatic in-place update, no `userData` business data changes, no npm install, and no system tool changes.
 
 Publish a tag:
 
@@ -106,10 +108,10 @@ GitHub Actions builds the Windows/macOS/Linux packages and uploads them to the r
 
 The current release is **unsigned** by default so the app can run first:
 
-- macOS: unsigned DMG. On first launch, use right-click → Open or remove quarantine; macOS auto-update is disabled.
+- macOS: unsigned DMG (includes the `Install EchoBench.command` fallback installer). On first launch, use right-click → Open, run the install script, or remove quarantine; there is no silent auto-update — the app is only replaced after the user confirms "Install and restart".
 - Windows: unsigned installer; SmartScreen may show an "Unknown publisher" warning.
 - Linux: unsigned AppImage works normally.
-- Updates: every platform checks GitHub Releases; when an update exists, it shows the platform installer download URL. No in-place automatic update is performed.
+- Updates: GitHub Releases are checked manually; macOS supports in-app download and user-confirmed install-and-restart, while other platforms show and open the platform installer download URL.
 
 Manual macOS quarantine removal:
 

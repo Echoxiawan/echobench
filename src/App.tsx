@@ -108,6 +108,8 @@ export function App() {
   const [editLocator, setEditLocator] = useState<{ mode: 'step' | 'picked'; strategy: LocatorStrategy; value: string } | null>(null);
   const [labelEdit, setLabelEdit] = useState<{ mode: 'step' | 'picked'; value: string } | null>(null);
   const [noteEdit, setNoteEdit] = useState<{ value: string } | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<{ phase: string; received?: number; total?: number | null; version?: string } | null>(null);
+  const [delayDraft, setDelayDraft] = useState<{ stepId: string; text: string } | null>(null);
   const [inputEdit, setInputEdit] = useState<{ stepId: string; value: string } | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -132,6 +134,41 @@ export function App() {
   const typedBufferRef = useRef('');
   const debuggingIdRef = useRef<string | null>(null);
   const replayActiveRef = useRef(false);
+  const stepsRef = useRef<Step[]>(steps);
+  const selectedRef = useRef<number | null>(selected);
+
+  useEffect(() => { stepsRef.current = steps; }, [steps]);
+  useEffect(() => { selectedRef.current = selected; }, [selected]);
+
+  /** 录制步骤插入到当前激活（选中）步骤之后，无激活步骤时追加到末尾，并将新步骤设为激活。 */
+  const insertRecordedStep = useCallback((step: Step): number => {
+    const current = stepsRef.current;
+    const active = selectedRef.current;
+    const activeValid = active !== null && active >= 0 && active < current.length;
+    const baseIndex = activeValid ? active + 1 : current.length;
+    let next: Step[];
+    let insertedIndex = baseIndex;
+    if (step.action === 'input' && baseIndex > 0) {
+      const previous = current[baseIndex - 1];
+      if (previous?.action === 'input' && sameLocator(previous.target, step.target)) {
+        next = [
+          ...current.slice(0, baseIndex - 1),
+          { ...previous, value: step.value, clearFirst: true, secret: step.secret ?? previous.secret, description: step.description },
+          ...current.slice(baseIndex),
+        ];
+        insertedIndex = baseIndex - 1;
+      } else {
+        next = [...current.slice(0, baseIndex), step, ...current.slice(baseIndex)];
+      }
+    } else {
+      next = [...current.slice(0, baseIndex), step, ...current.slice(baseIndex)];
+    }
+    stepsRef.current = next;
+    selectedRef.current = insertedIndex;
+    setSteps(next);
+    setSelected(insertedIndex);
+    return insertedIndex;
+  }, []);
 
   const showToast = useCallback((text: string) => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -478,13 +515,13 @@ export function App() {
         const value = secret && typed ? typed : snapshotValue || typed;
         if (!value) { typedBufferRef.current = ''; return null; }
       const step: InputStep = { id: uid(), action: 'input', target: snapshot.target, value, clearFirst: true, secret, description: t('输入「{value}」', { value: maskInput(value) }) };
-        setSteps((old) => withInputStep(old, step));
+        insertRecordedStep(step);
         return step;
       } catch { typedBufferRef.current = ''; return null; }
     })();
     commitTaskRef.current = task;
     try { return await task; } finally { commitTaskRef.current = null; }
-  }, []);
+  }, [insertRecordedStep]);
 
   const markTyping = useCallback(() => {
     if (!recordingRef.current) return;
@@ -700,8 +737,7 @@ export function App() {
             const secret = Boolean(snapshot.password) || isPasswordTarget(snapshot.target);
             const value = snapshot.value !== undefined && snapshot.value !== snapshot.placeholder ? snapshot.value : '';
             const inputStep: InputStep = { id: uid(), action: 'input', target: snapshot.target, value, clearFirst: true, secret, description: `输入「${maskInput(value)}」` };
-            setSteps((old) => withInputStep(old, inputStep));
-            setSelected(steps.length);
+            insertRecordedStep(inputStep);
             return;
           }
         }
@@ -709,8 +745,7 @@ export function App() {
           ? { ...result.target, mode: 'coordinate' as const }
           : result.target;
         const step: Step = { id: uid(), action: 'tap', target, description: `点击「${target.label || '坐标目标'}」` };
-        setSteps((old) => [...old, step]);
-        setSelected(steps.length);
+        insertRecordedStep(step);
         setPicked(null);
         // 若当前尚未记录目标应用标识，录制点击后顺手自动探测并写入配置，确保保存的 YAML 带 appPackage / bundleId。
         if ((config.platform === 'android' && !config.packageName?.trim()) || (config.platform === 'ios' && !config.bundleId?.trim())) {
@@ -801,7 +836,7 @@ export function App() {
     await window.studio.input(effectiveTarget, inputValue, true);
     if (recording) {
       const secret = isPasswordTarget(effectiveTarget);
-      setSteps((old) => [...old, { id: uid(), action: 'input', target: effectiveTarget, value: inputValue, clearFirst: true, secret, description: `输入「${maskInput(inputValue)}」` }]);
+      insertRecordedStep({ id: uid(), action: 'input', target: effectiveTarget, value: inputValue, clearFirst: true, secret, description: `输入「${maskInput(inputValue)}」` });
     }
     setInputValue('');
   });
@@ -830,9 +865,9 @@ export function App() {
       ...(input.anchor?.locator ? { target: input.anchor } : {}),
       description: t('{direction}滑 {distance}px', { direction: t(directionName(input.direction)), distance: Math.round(Math.hypot(input.end.x - input.start.x, input.end.y - input.start.y)) }),
     };
-    setSteps((old) => [...old, step]);
+    insertRecordedStep(step);
   };
-  const addBack = () => runTask('执行返回…', async () => { await commitTyping(); await window.studio.back(); if (recording) setSteps((old) => [...old, { id: uid(), action: 'back', description: '返回上一页' }]); });
+  const addBack = () => runTask('执行返回…', async () => { await commitTyping(); await window.studio.back(); if (recording) insertRecordedStep({ id: uid(), action: 'back', description: '返回上一页' }); });
   const runGesture = (gesture: 'doubleTap' | 'longPress' | 'pinchOut' | 'pinchIn') => runTask('执行手势…', async () => {
     if (!session) throw new Error('请先连接设备');
     const target = selectedTarget ?? undefined;
@@ -841,12 +876,12 @@ export function App() {
     const label = target?.label || target?.locator?.value || '屏幕中心';
     if (gesture === 'doubleTap') {
       await window.studio.doubleTap(target!);
-      if (recording) { setSteps((old) => [...old, { id: uid(), action: 'doubleTap', target: target!, description: `双击「${label}」` }]); setSelected(steps.length); }
+      if (recording) insertRecordedStep({ id: uid(), action: 'doubleTap', target: target!, description: `双击「${label}」` });
       return;
     }
     if (gesture === 'longPress') {
       await window.studio.longPress(target!, 800);
-      if (recording) { setSteps((old) => [...old, { id: uid(), action: 'longPress', target: target!, duration: 800, description: `长按「${label}」` }]); setSelected(steps.length); }
+      if (recording) insertRecordedStep({ id: uid(), action: 'longPress', target: target!, duration: 800, description: `长按「${label}」` });
       return;
     }
     const direction = gesture === 'pinchOut' ? 'out' : 'in';
@@ -856,8 +891,7 @@ export function App() {
       const step: Step = target
         ? { id: uid(), action: 'pinch', target, direction, scale, duration: 600, description: `双指${direction === 'out' ? '放大' : '缩小'}「${label}」` }
         : { id: uid(), action: 'pinch', direction, scale, duration: 600, description: `双指${direction === 'out' ? '放大' : '缩小'}屏幕中心` };
-      setSteps((old) => [...old, step]);
-      setSelected(steps.length);
+      insertRecordedStep(step);
     }
   });
   const appendAssertion = (target: Target | undefined, insertAt = steps.length) => {
@@ -1248,7 +1282,17 @@ export function App() {
   useEffect(() => {
     const open = () => openSettings();
     window.addEventListener('echobench:open-settings', open);
-    return () => window.removeEventListener('echobench:open-settings', open);
+    const onUpdateProgress = (event: Event) => {
+      const detail = (event as CustomEvent).detail as { phase?: string; received?: number; total?: number | null; version?: string } | null;
+      if (!detail?.phase) return;
+      // ready/error 由主进程对话框接管（安装提示/失败重试），渲染层收起下载卡片。
+      setUpdateProgress(detail.phase === 'ready' || detail.phase === 'error' ? null : detail as { phase: string; received?: number; total?: number | null; version?: string });
+    };
+    window.addEventListener('echobench:update-progress', onUpdateProgress);
+    return () => {
+      window.removeEventListener('echobench:open-settings', open);
+      window.removeEventListener('echobench:update-progress', onUpdateProgress);
+    };
   }, []);
   const saveGlobalAiConfig = () => {
     setSettingsNotice('');
@@ -1871,13 +1915,21 @@ export function App() {
                 min={0}
                 max={10000}
                 step={100}
-                value={selectedStep.delayBefore ?? 0}
+                value={delayDraft?.stepId === selectedStep.id ? delayDraft.text : String(selectedStep.delayBefore ?? 0)}
                 disabled={replaying}
+                onFocus={() => setDelayDraft({ stepId: selectedStep.id, text: String(selectedStep.delayBefore ?? 0) })}
                 onChange={(event) => {
-                  const value = clampNumber(event.target.value, 0, 10000);
+                  const text = event.target.value;
                   const stepId = selectedStep.id;
-                  setSteps((old) => old.map((s) => (s.id === stepId ? { ...s, delayBefore: value > 0 ? value : undefined } as Step : s)));
+                  setDelayDraft({ stepId, text });
+                  // 允许清空（恢复默认不等待）；合法数字才即时提交，中间态（空、前导零）不干扰输入。
+                  const parsed = text.trim() === '' ? 0 : Number(text);
+                  if (text.trim() === '' || (Number.isFinite(parsed) && parsed >= 0 && parsed <= 10000)) {
+                    const value = clampNumber(text.trim() === '' ? '0' : text, 0, 10000);
+                    setSteps((old) => old.map((s) => (s.id === stepId ? { ...s, delayBefore: value > 0 ? value : undefined } as Step : s)));
+                  }
                 }}
+                onBlur={() => setDelayDraft(null)}
               />
               <em>ms</em>
             </span>
@@ -2048,6 +2100,17 @@ export function App() {
     />}
     {logsOpen && <LogDialog lines={logs} path={logPath} onClose={() => setLogsOpen(false)} onRefresh={() => void openLogs()} />}
     {toast && <div key={toast.id} className="toast" role="status" aria-live="polite"><CheckCircle2 /><span>{toast.text}</span></div>}
+    {updateProgress && (
+      <div className="update-progress" role="status" aria-live="polite">
+        <RefreshCw />
+        <span>{updateProgress.phase === 'verifying' ? t('校验安装包…') : t('正在下载更新 {version}…', { version: updateProgress.version ?? '' })}</span>
+        {updateProgress.phase === 'downloading' && (
+          updateProgress.total
+            ? <><progress value={updateProgress.received ?? 0} max={updateProgress.total} /><em>{Math.min(100, Math.round(((updateProgress.received ?? 0) / updateProgress.total) * 100))}%</em></>
+            : <em>{formatSize(updateProgress.received ?? 0)}</em>
+        )}
+      </div>
+    )}
     {(error || logs.length > 0) && <footer className={error ? 'console error' : 'console'}><b>{error ? t('执行失败') : 'Appium'}</b><span>{error || logs.at(-1)}</span>{error && <button onClick={() => setError('')}>{t('关闭')}</button>}</footer>}
   </main>;
 }
@@ -3238,6 +3301,13 @@ function clampNumber(value: string, min: number, max: number): number {
   return Number.isFinite(parsed) ? Math.max(min, Math.min(max, parsed)) : min;
 }
 function formatDuration(duration?: number): string { return duration === undefined ? '—' : duration < 1000 ? `${duration}ms` : `${(duration / 1000).toFixed(2)}s`; }
+function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
 function message(cause: unknown): string { return cause instanceof Error ? cause.message : String(cause); }
 function directionName(direction: string): string { return ({ up: '上', down: '下', left: '左', right: '右' } as Record<string, string>)[direction]; }
 

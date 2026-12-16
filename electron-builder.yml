@@ -46,6 +46,22 @@ mac:
   notarize: false
   artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 
+dmg:
+  contents:
+    - x: 130
+      y: 190
+      type: file
+      name: EchoBench.app
+    - x: 410
+      y: 190
+      type: link
+      path: /Applications
+    - x: 270
+      y: 300
+      type: file
+      path: build/Install EchoBench.command
+      name: Install EchoBench.command
+
 linux:
   target:
     - AppImage

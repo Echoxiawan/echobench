@@ -21,7 +21,7 @@ English | [简体中文](README.zh-CN.md)
 
 EchoBench is a **local-first** mobile test studio. You click on a device mirror in the browser; EchoBench sends the action to a physical device or emulator, identifies targets through the Appium UI tree, and records taps, input, swipes, and back actions as an editable, replayable YAML DSL. It also provides multi-device live views, **one-device operation with multi-device execution**, real-time locator validation, and AI-assisted CSV test-case export.
 
-EchoBench can run from source in the browser or as an Electron desktop app. The desktop build reuses the same frontend and server, bundles Chromium, and checks GitHub Releases on every platform; when an update exists it shows the version, release notes, and a download URL for manual installation. Browser mode does not check for updates.
+EchoBench can run from source in the browser or as an Electron desktop app. The desktop build reuses the same frontend and server, bundles Chromium, and lets you check GitHub Releases manually from the menu; when an update exists it shows the version, release notes, and a download URL for manual installation (macOS supports in-app download with a user-confirmed install and restart, and the DMG includes a fallback install script). Browser mode does not check for updates.
 
 ## Screenshots
 

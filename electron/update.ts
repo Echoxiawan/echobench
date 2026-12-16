@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { XMLParser } from 'fast-xml-parser';
 
 const REPO_URL = 'https://github.com/Echoxiawan/echobench';
@@ -8,6 +9,8 @@ const RELEASES_LATEST_URL = `${REPO_URL}/releases/latest`;
 export interface ReleaseAsset {
   name?: string;
   browser_download_url?: string;
+  /** GitHub API 返回的完整性摘要，形如 "sha256:abc123…"；Atom/兜底路径无此字段。 */
+  digest?: string;
 }
 
 export interface GitHubRelease {
@@ -205,6 +208,29 @@ export function parseGitHubReleaseAtom(xml: string, options: ReleaseCheckOptions
   };
 }
 
+/**
+ * 通过 GitHub Releases API 拉取最新发布的 assets 列表（含下载直链与 sha256 digest）。
+ * Atom/兜底路径没有 assets，自更新下载前用它补齐；API 限流时由调用方降级为手动下载。
+ */
+export async function fetchLatestReleaseAssets(fetchImpl: FetchLike = fetch, expectedTag?: string): Promise<ReleaseAsset[]> {
+  const response = await fetchImpl(RELEASES_API_URL, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'Cache-Control': 'no-cache',
+      'User-Agent': 'EchoBench',
+      'X-GitHub-Api-Version': '2022-11-28',
+    },
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new Error(`GitHub Releases API HTTP ${response.status}`);
+  const release = parseGitHubReleaseApi(await response.json());
+  if (expectedTag && normalizeTag(release.tagName) !== normalizeTag(expectedTag)) {
+    throw new Error(`GitHub Releases API 返回版本 ${release.tagName} 与检查结果 ${expectedTag} 不一致`);
+  }
+  return release.assets;
+}
+
 export function parseGitHubReleaseApi(value: unknown): GitHubRelease {
   if (!value || typeof value !== 'object') throw new Error('GitHub Releases API 返回格式无效');
   const release = value as { tag_name?: unknown; html_url?: unknown; body?: unknown; assets?: unknown };
@@ -238,16 +264,91 @@ function parseGitHubLatestJson(value: unknown): GitHubRelease {
 }
 
 export function pickDownloadUrl(assets: ReleaseAsset[], platform: NodeJS.Platform = process.platform): string | undefined {
+  return pickDownloadAsset(assets, platform)?.browser_download_url;
+}
+
+/** 按平台挑选安装包 asset（含 digest 等信息，供自更新下载与校验）；同平台多架构时优先匹配当前架构。 */
+export function pickDownloadAsset(
+  assets: ReleaseAsset[],
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): ReleaseAsset | undefined {
   const patterns = platform === 'win32'
     ? [/\.exe$/i, /\.msi$/i]
     : platform === 'darwin'
       ? [/\.dmg$/i, /\.zip$/i]
       : [/\.AppImage$/i, /\.deb$/i];
+  const exactArch = arch === 'arm64' ? /(?:arm64|aarch64)/i : /(?:x64|x86_64|amd64)/i;
   for (const pattern of patterns) {
-    const match = assets.find((asset) => asset.name && pattern.test(asset.name) && asset.browser_download_url);
-    if (match?.browser_download_url) return match.browser_download_url;
+    const candidates = assets.filter((asset) => asset.name && pattern.test(asset.name) && asset.browser_download_url);
+    if (candidates.length === 0) continue;
+    return candidates.find((asset) => exactArch.test(asset.name ?? ''))
+      ?? candidates.find((asset) => /universal|all/i.test(asset.name ?? ''))
+      ?? candidates[0];
   }
   return undefined;
+}
+
+/**
+ * 校验下载产物的 sha256 是否与 GitHub asset digest 一致。
+ * digest 缺失（Atom/兜底路径）时返回 null 表示无法校验，由调用方决定是否放行。
+ */
+export function digestMatches(digest: string | undefined, sha256Hex: string): boolean | null {
+  if (!digest?.trim()) return null;
+  const expected = digest.trim().replace(/^sha256:/i, '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(expected)) return false;
+  return expected === sha256Hex.trim().toLowerCase();
+}
+
+export interface DownloadProgress { received: number; total: number | null }
+export interface DownloadOutcome { size: number; sha256: string }
+export interface DownloadOptions {
+  fetchImpl?: FetchLike;
+  onProgress?: (progress: DownloadProgress) => void;
+  signal?: AbortSignal;
+  /** 可注入写文件实现便于测试；默认仅计算摘要不落盘。 */
+  writeChunk?: (chunk: Uint8Array) => Promise<void>;
+}
+
+const noopWrite = async () => undefined;
+
+/** 流式下载安装包并同时计算 sha256；内容长度与 Content-Length 不一致时视为下载不完整。 */
+export async function downloadAsset(url: string, options: DownloadOptions = {}): Promise<DownloadOutcome> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const response = await fetchImpl(url, {
+    headers: { 'User-Agent': 'EchoBench', Accept: 'application/octet-stream' },
+    redirect: 'follow',
+    cache: 'no-store',
+    signal: options.signal,
+  });
+  if (!response.ok) throw new Error(`下载安装包失败：HTTP ${response.status}`);
+  const totalHeader = response.headers.get('content-length');
+  const total = totalHeader && /^\d+$/.test(totalHeader) ? Number(totalHeader) : null;
+  if (!response.body) throw new Error('下载安装包失败：响应没有内容流');
+  const hash = createHash('sha256');
+  const write = options.writeChunk ?? noopWrite;
+  let received = 0;
+  const reader = response.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      hash.update(value);
+      await write(value);
+      received += value.byteLength;
+      options.onProgress?.({ received, total });
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  if (total !== null && received !== total) {
+    throw new Error(`下载安装包不完整：预期 ${total} 字节，实际 ${received} 字节`);
+  }
+  return { size: received, sha256: hash.digest('hex') };
 }
 
 function text(value: unknown): string {
@@ -291,6 +392,10 @@ function htmlToText(value: string): string {
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+function normalizeTag(value: string): string {
+  return value.trim().replace(/^v/i, '');
 }
 
 function message(cause: unknown): string {

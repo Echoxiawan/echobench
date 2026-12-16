@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import {
   compareVersions,
+  digestMatches,
+  downloadAsset,
   fetchLatestGitHubRelease,
+  fetchLatestReleaseAssets,
   isNewerVersion,
   isPrerelease,
   parseGitHubReleaseApi,
   parseGitHubReleaseAtom,
+  pickDownloadAsset,
   pickDownloadUrl,
   type FetchLike,
 } from '../electron/update.js';
@@ -119,4 +124,74 @@ test('解析 API 返回并按平台选择安装包', () => {
   });
   assert.equal(pickDownloadUrl(release.assets, 'darwin'), 'https://example.com/app.dmg');
   assert.equal(pickDownloadUrl(release.assets, 'win32'), 'https://example.com/app.exe');
+});
+
+
+test('按平台挑选安装包时优先匹配当前架构，其余架构兜底', () => {
+  const assets = [
+    { name: 'EchoBench-1.2.6-mac-x64.dmg', browser_download_url: 'https://example.com/x64.dmg' },
+    { name: 'EchoBench-1.2.6-mac-arm64.dmg', browser_download_url: 'https://example.com/arm64.dmg' },
+  ];
+  assert.equal(pickDownloadAsset(assets, 'darwin', 'arm64')?.browser_download_url, 'https://example.com/arm64.dmg');
+  assert.equal(pickDownloadAsset(assets, 'darwin', 'x64')?.browser_download_url, 'https://example.com/x64.dmg');
+  assert.equal(pickDownloadAsset(assets, 'darwin', 'ia32')?.browser_download_url, 'https://example.com/x64.dmg');
+});
+
+test('拉取 Release assets 时校验版本一致并保留 sha256 digest', async () => {
+  const fetchImpl: FetchLike = async () => Response.json({
+    tag_name: 'v1.2.6',
+    html_url: 'https://github.com/Echoxiawan/echobench/releases/tag/v1.2.6',
+    body: '',
+    assets: [
+      {
+        name: 'EchoBench-1.2.6-mac-arm64.dmg',
+        browser_download_url: 'https://example.com/EchoBench-1.2.6-mac-arm64.dmg',
+        digest: 'sha256:abc',
+      },
+    ],
+  });
+  const assets = await fetchLatestReleaseAssets(fetchImpl, '1.2.6');
+  assert.equal(assets[0]?.digest, 'sha256:abc');
+  await assert.rejects(
+    () => fetchLatestReleaseAssets(fetchImpl, '1.2.7'),
+    /不一致/,
+  );
+});
+
+test('digest 校验区分缺失、匹配、不匹配与非法格式', () => {
+  const sha = createHash('sha256').update('payload').digest('hex');
+  assert.equal(digestMatches(undefined, sha), null);
+  assert.equal(digestMatches('', sha), null);
+  assert.equal(digestMatches(`sha256:${sha}`, sha), true);
+  assert.equal(digestMatches(`sha256:${sha.toUpperCase()}`, sha), true);
+  assert.equal(digestMatches(`sha256:${'0'.repeat(64)}`, sha), false);
+  assert.equal(digestMatches('md5:abc', sha), false);
+});
+
+test('流式下载计算 sha256 与进度，并拒绝不完整响应', async () => {
+  const payload = new TextEncoder().encode('echobench-dmg-payload');
+  const received: Uint8Array[] = [];
+  const progress: Array<{ received: number; total: number | null }> = [];
+  const outcome = await downloadAsset('https://example.com/app.dmg', {
+    fetchImpl: async () => new Response(payload, {
+      status: 200,
+      headers: { 'content-length': String(payload.byteLength) },
+    }),
+    onProgress: (item) => progress.push(item),
+    writeChunk: async (chunk) => { received.push(chunk); },
+  });
+  assert.equal(outcome.size, payload.byteLength);
+  assert.equal(outcome.sha256, createHash('sha256').update(payload).digest('hex'));
+  assert.deepEqual(Buffer.concat(received.map((chunk) => Buffer.from(chunk))), Buffer.from(payload));
+  assert.deepEqual(progress.at(-1), { received: payload.byteLength, total: payload.byteLength });
+
+  await assert.rejects(
+    () => downloadAsset('https://example.com/app.dmg', {
+      fetchImpl: async () => new Response(payload, {
+        status: 200,
+        headers: { 'content-length': String(payload.byteLength + 16) },
+      }),
+    }),
+    /下载安装包不完整/,
+  );
 });

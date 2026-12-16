@@ -1,12 +1,15 @@
 import { app, BrowserWindow, dialog, Menu, nativeImage, net, shell, type MenuItemConstructorOptions, type MessageBoxOptions, type NativeImage } from 'electron';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, readdirSync, type WriteStream } from 'node:fs';
+import { spawn, execFile, type ChildProcess } from 'node:child_process';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, delimiter } from 'node:path';
-import { fetchLatestGitHubRelease, isNewerVersion, isPrerelease, pickDownloadUrl, type FetchLike } from '../electron/update.js';
+import { finished } from 'node:stream/promises';
+import { promisify } from 'node:util';
+import { digestMatches, downloadAsset, fetchLatestGitHubRelease, fetchLatestReleaseAssets, isNewerVersion, isPrerelease, pickDownloadAsset, pickDownloadUrl, type DownloadOutcome, type FetchLike, type ReleaseAsset } from '../electron/update.js';
 import { normalizeLocale, translate, type Locale } from '../src/messages.js';
 import { isInternalAppUrl } from '../electron/navigation.js';
 
+const runProcess = promisify(execFile);
 const APP_PORT = 4710;
 const APP_URL = `http://127.0.0.1:${APP_PORT}`;
 const HEALTH_URL = `${APP_URL}/api/health`;
@@ -24,7 +27,6 @@ let serverFailure = '';
 let serverExited = false;
 let shuttingDown = false;
 let serverReady = false;
-let updateTimer: NodeJS.Timeout | null = null;
 
 function resourcePath(...parts: string[]): string {
   const root = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources');
@@ -273,34 +275,58 @@ function showDialog(options: MessageBoxOptions) {
   return dialog.showMessageBox(options);
 }
 
-async function checkForUpdates(manual = false): Promise<void> {
-  // 开发模式不自动联网，但保留手动检查入口，便于验证 Releases 和弹窗流程。
-  if (!app.isPackaged && !manual) return;
-  await checkGitHubRelease(manual);
-}
-
-async function checkGitHubRelease(manual: boolean): Promise<void> {
+async function checkGitHubRelease(): Promise<void> {
   const currentVersion = app.getVersion();
   try {
     const release = await fetchLatestGitHubRelease(desktopFetch, {
       includePrerelease: isPrerelease(currentVersion),
     });
     const latest = release.tagName?.replace(/^v/i, '') ?? '';
-    logMain(`更新检查完成：当前 ${currentVersion}，远端最新 ${latest || '未知'}（manual=${manual}）`);
+    logMain(`更新检查完成：当前 ${currentVersion}，远端最新 ${latest || '未知'}`);
     if (latest && isNewerVersion(latest, currentVersion)) {
+      // 同版本安装包已就绪：直接提示安装，不重复下载（网络差的场景尤为重要）。
+      const downloaded = loadDownloadedUpdate();
+      if (process.platform === 'darwin' && downloaded && downloaded.version === latest) {
+        await promptInstallDownloaded(downloaded);
+        return;
+      }
       const notes = (release.body ?? '').trim().slice(0, 4000);
-      const downloadUrl = pickDownloadUrl(release.assets ?? []) ?? release.htmlUrl ?? RELEASE_URL;
+      // macOS 未签名包支持应用内自更新：替换 app 并移除隔离属性，规避 Gatekeeper 重复拦截。
+      let asset: ReleaseAsset | undefined;
+      if (process.platform === 'darwin') {
+        asset = pickMacDmgAsset(release.assets ?? []);
+        if (!asset) {
+          // Atom/兜底路径没有 assets，请求 API 补齐（含 sha256 digest 用于完整性校验）。
+          asset = await fetchLatestReleaseAssets(desktopFetch, release.tagName)
+            .then((assets) => pickMacDmgAsset(assets))
+            .catch(() => undefined);
+        }
+      }
+      const downloadUrl = asset?.browser_download_url ?? pickDownloadUrl(release.assets ?? []) ?? release.htmlUrl ?? RELEASE_URL;
+      const buttons = asset
+        ? [tr('下载更新'), tr('打开下载页'), tr('稍后')]
+        : [tr('打开下载页'), tr('稍后')];
       const result = await showDialog({
         type: 'info',
         title: tr('发现新版本'),
         message: tr('EchoBench {version} 可用（当前 {current}）', { version: latest, current: currentVersion }),
-        detail: `${tr('请从 GitHub Releases 下载安装。')}\n\n${notes || tr('查看发布页了解更新内容。')}\n\n${tr('下载地址：')}${downloadUrl}`,
-        buttons: [tr('打开下载页'), tr('稍后')],
+        detail: `${asset ? tr('可在应用内直接下载更新，也可以从 GitHub Releases 手动下载。') : tr('请从 GitHub Releases 下载安装。')}\n\n${notes || tr('查看发布页了解更新内容。')}\n\n${tr('下载地址：')}${downloadUrl}`,
+        buttons,
         defaultId: 0,
-        cancelId: 1,
+        cancelId: buttons.length - 1,
       });
-      if (result.response === 0) void shell.openExternal(downloadUrl);
-    } else if (manual) {
+      if (asset?.browser_download_url && result.response === 0) {
+        void startUpdateDownload({
+          version: latest,
+          notes,
+          htmlUrl: release.htmlUrl || RELEASE_URL,
+          downloadUrl: asset.browser_download_url,
+          digest: asset.digest,
+        });
+      } else if ((asset && result.response === 1) || (!asset && result.response === 0)) {
+        openExternalUrl(downloadUrl);
+      }
+    } else {
       await showDialog({
         type: 'info',
         title: tr('检查更新'),
@@ -310,16 +336,301 @@ async function checkGitHubRelease(manual: boolean): Promise<void> {
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    logMain(`更新检查失败（manual=${manual}）：${detail}`);
-    if (manual) {
-      await showDialog({
-        type: 'error',
-        title: tr('检查更新失败'),
-        message: tr('暂时无法检查更新。'),
-        detail: `${detail}\n\n${tr('发布页：')}${RELEASE_URL}`,
-      });
+    logMain(`更新检查失败：${detail}`);
+    await showDialog({
+      type: 'error',
+      title: tr('检查更新失败'),
+      message: tr('暂时无法检查更新。'),
+      detail: `${detail}\n\n${tr('发布页：')}${RELEASE_URL}`,
+    });
+  }
+}
+
+function pickMacDmgAsset(assets: ReleaseAsset[]): ReleaseAsset | undefined {
+  // 应用内自更新只处理 DMG（挂载后拷贝 .app）；其他格式回退到浏览器手动下载。
+  return pickDownloadAsset(assets.filter((asset) => asset.name && /\.dmg$/i.test(asset.name)), 'darwin');
+}
+
+// ===== 应用内自更新（macOS 未签名场景：替换 app 并移除隔离属性，规避 Gatekeeper 每次拦截）=====
+// 流程完全由用户驱动：菜单手动检查 → 发现新版后手动点「下载更新」→ 下载完成 → 手动点「安装并重启」。
+interface PendingUpdateInfo {
+  version: string;
+  notes: string;
+  htmlUrl: string;
+  downloadUrl: string;
+  digest?: string;
+}
+interface DownloadedUpdate extends PendingUpdateInfo {
+  archivePath: string;
+  stagedApp: string;
+  sha256: string;
+}
+interface UpdateDownloadState {
+  controller: AbortController;
+  version: string;
+}
+interface UpdateProgressEvent {
+  phase: 'downloading' | 'verifying' | 'ready' | 'error';
+  version: string;
+  received?: number;
+  total?: number | null;
+  message?: string;
+}
+let updateDownload: UpdateDownloadState | null = null;
+
+const updateDirectoryPath = (): string => join(app.getPath('temp'), 'echobench-update');
+const pendingUpdatePath = (): string => join(app.getPath('userData'), 'pending-update.json');
+
+function loadDownloadedUpdate(): DownloadedUpdate | null {
+  try {
+    const parsed = JSON.parse(readFileSync(pendingUpdatePath(), 'utf8')) as Partial<DownloadedUpdate>;
+    if (!parsed.version || !parsed.stagedApp || !parsed.archivePath || !parsed.downloadUrl) return null;
+    if (!existsSync(parsed.stagedApp)) return null;
+    return parsed as DownloadedUpdate;
+  } catch { return null; }
+}
+function saveDownloadedUpdate(update: DownloadedUpdate): void {
+  try { writeFileSync(pendingUpdatePath(), JSON.stringify(update, null, 2)); } catch { /* 状态写失败不影响本次安装，只是重启后需重新下载。 */ }
+}
+function clearDownloadedUpdate(): void {
+  try { rmSync(pendingUpdatePath(), { force: true }); } catch { /* 忽略。 */ }
+}
+
+/** 启动时清理上次残留：保留已 staging 的待安装 app，其余临时文件全部移除。 */
+function cleanupUpdateDirectory(): void {
+  const updateDir = updateDirectoryPath();
+  const pending = loadDownloadedUpdate();
+  if (!pending) {
+    rmSync(updateDir, { recursive: true, force: true });
+    return;
+  }
+  try {
+    const keepStagingDir = dirname(pending.stagedApp);
+    for (const entry of readdirSync(updateDir)) {
+      const fullPath = join(updateDir, entry);
+      if (fullPath === keepStagingDir) continue;
+      rmSync(fullPath, { recursive: true, force: true });
+    }
+  } catch { /* 临时目录清理失败不影响启动。 */ }
+}
+
+/** 向渲染层派发更新进度事件（下载卡片展示；ready/error 由主进程对话框接管，渲染层收起卡片）。 */
+function emitUpdateProgress(detail: UpdateProgressEvent): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const payload = JSON.stringify(detail).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  void mainWindow.webContents
+    .executeJavaScript(`window.dispatchEvent(new CustomEvent('echobench:update-progress', { detail: ${payload} }))`)
+    .catch(() => undefined);
+}
+
+async function detachVolume(mountPoint: string): Promise<boolean> {
+  try {
+    await runProcess('/usr/bin/hdiutil', ['detach', mountPoint]);
+    return true;
+  } catch {
+    try {
+      await runProcess('/usr/bin/hdiutil', ['detach', '-force', mountPoint]);
+      return true;
+    } catch {
+      return false;
     }
   }
+}
+
+async function startUpdateDownload(info: PendingUpdateInfo): Promise<void> {
+  if (updateDownload) {
+    await showDialog({ type: 'info', title: tr('下载更新'), message: tr('正在下载 {version}，请等待完成。', { version: updateDownload.version }) });
+    return;
+  }
+  const controller = new AbortController();
+  updateDownload = { controller, version: info.version };
+  const updateDir = updateDirectoryPath();
+  const safeVersion = info.version.replace(/[^0-9A-Za-z._-]/g, '_') || 'latest';
+  const archivePath = join(updateDir, `EchoBench-${safeVersion}.dmg`);
+  const mountPoint = join(updateDir, `mnt-${Date.now()}`);
+  const stagedApp = join(updateDir, 'staging', 'EchoBench.app');
+  let downloaded: DownloadedUpdate | null = null;
+  let total: number | null = null;
+  let lastProgressAt = 0;
+  const reportProgress = (received: number, force = false) => {
+    const now = Date.now();
+    if (!force && now - lastProgressAt < 150) return;
+    lastProgressAt = now;
+    emitUpdateProgress({ phase: 'downloading', received, total, version: info.version });
+  };
+  reportProgress(0, true);
+  try {
+    mkdirSync(updateDir, { recursive: true });
+    rmSync(archivePath, { force: true });
+    rmSync(stagedApp, { recursive: true, force: true });
+    let outcome: DownloadOutcome;
+    const stream = createWriteStream(archivePath);
+    let streamError: Error | null = null;
+    stream.on('error', (cause) => { streamError = cause; });
+    try {
+      outcome = await downloadAsset(info.downloadUrl, {
+        fetchImpl: desktopFetch,
+        signal: controller.signal,
+        onProgress: (progress) => {
+          total = progress.total;
+          reportProgress(progress.received);
+        },
+        writeChunk: (chunk) => new Promise<void>((resolve, reject) => {
+          stream.write(chunk, (error) => (error ? reject(error) : resolve()));
+        }),
+      });
+      stream.end();
+      await finished(stream);
+      if (streamError) throw streamError;
+    } catch (error) {
+      stream.destroy();
+      throw error;
+    }
+    reportProgress(outcome.size, true);
+    if (controller.signal.aborted) throw new Error('aborted');
+    // 完整性校验：GitHub API 提供 sha256 digest 时强校验；缺失（Atom/兜底路径）放行并记录。
+    const verdict = digestMatches(info.digest, outcome.sha256);
+    if (verdict === false) throw new Error(tr('安装包校验失败：下载内容 sha256 与 GitHub 摘要不一致'));
+    if (verdict === null) logMain(`版本 ${info.version} 无 digest，跳过完整性校验`);
+    emitUpdateProgress({ phase: 'verifying', version: info.version });
+    // 挂载 dmg 并拷贝 app 到 staging，之后即可随时安装。
+    mkdirSync(mountPoint, { recursive: true });
+    await runProcess('/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mountPoint, archivePath]);
+    let detached = false;
+    try {
+      const sourceApp = join(mountPoint, 'EchoBench.app');
+      if (!existsSync(sourceApp)) throw new Error(tr('安装包中未找到 EchoBench.app'));
+      await runProcess('/usr/bin/ditto', [sourceApp, stagedApp]);
+    } finally {
+      detached = await detachVolume(mountPoint);
+      if (detached) rmSync(mountPoint, { recursive: true, force: true });
+    }
+    if (controller.signal.aborted) throw new Error('aborted');
+    downloaded = { ...info, archivePath, stagedApp, sha256: outcome.sha256 };
+    saveDownloadedUpdate(downloaded);
+  } catch (error) {
+    updateDownload = null;
+    const aborted = controller.signal.aborted;
+    rmSync(archivePath, { force: true });
+    rmSync(stagedApp, { recursive: true, force: true });
+    if (aborted) {
+      logMain(`更新下载已取消：${info.version}`);
+      return;
+    }
+    const detailText = error instanceof Error ? error.message : String(error);
+    logMain(`下载更新失败：${detailText}`);
+    emitUpdateProgress({ phase: 'error', version: info.version, message: detailText });
+    const result = await showDialog({
+      type: 'error',
+      title: tr('下载更新失败'),
+      message: tr('无法下载新版本安装包。'),
+      detail: `${detailText}\n\n${tr('也可以直接从发布页下载：')}${info.htmlUrl || RELEASE_URL}`,
+      buttons: [tr('重试下载'), tr('去下载页'), tr('取消')],
+      defaultId: 0,
+      cancelId: 2,
+    });
+    if (result.response === 0) void startUpdateDownload(info);
+    else if (result.response === 1) openExternalUrl(info.htmlUrl || RELEASE_URL);
+    return;
+  } finally {
+    if (updateDownload?.controller === controller) updateDownload = null;
+  }
+  if (!downloaded) return;
+  logMain(`更新 ${info.version} 已下载并准备完成：${downloaded.stagedApp}`);
+  await promptInstallDownloaded(downloaded);
+}
+
+async function promptInstallDownloaded(update: DownloadedUpdate): Promise<void> {
+  emitUpdateProgress({ phase: 'ready', version: update.version });
+  const result = await showDialog({
+    type: 'info',
+    title: tr('更新已就绪'),
+    message: tr('EchoBench {version} 已下载完成', { version: update.version }),
+    detail: tr('安装会替换当前应用并自动重启，正在运行的录制、多端同步或批量回放任务将被中断。请确认任务已结束后，再手动触发安装。'),
+    buttons: [tr('安装并重启'), tr('稍后')],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (result.response !== 0) return;
+  try {
+    installStagedUpdate(update);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    logMain(`启动更新安装失败：${detail}`);
+    const choice = await showDialog({
+      type: 'error',
+      title: tr('安装更新失败'),
+      message: tr('无法启动更新安装。'),
+      detail: `${detail}\n\n${tr('可以从发布页手动下载安装：')}${update.htmlUrl || RELEASE_URL}`,
+      buttons: [tr('打开下载页'), tr('取消')],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (choice.response === 0) openExternalUrl(update.htmlUrl || RELEASE_URL);
+  }
+}
+
+/** 生成替换脚本并退出：脚本等旧进程（含 server 子进程）退出后替换 app、移除隔离属性并重新打开。 */
+function installStagedUpdate(update: DownloadedUpdate): void {
+  if (process.platform !== 'darwin') return;
+  // /Applications/EchoBench.app/Contents/MacOS/EchoBench → /Applications/EchoBench.app
+  const appBundlePath = dirname(dirname(dirname(app.getPath('exe'))));
+  const updateDir = dirname(dirname(update.stagedApp));
+  const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+  const scriptPath = join(updateDir, 'install.sh');
+  const script = `#!/bin/bash
+set -u
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+APP_PATH=${quote(appBundlePath)}
+STAGED=${quote(update.stagedApp)}
+ARCHIVE=${quote(update.archivePath)}
+UPDATE_DIR=${quote(updateDir)}
+
+fail() {
+  /usr/bin/osascript -e "display dialog \"$1\" buttons {\"确定\"} default button 1 with icon stop" >/dev/null 2>&1 || true
+  exit 1
+}
+
+# 等待旧应用及其 server 子进程完全退出，避免替换正在运行的可执行文件。
+for _ in $(/usr/bin/seq 1 240); do
+  /usr/bin/pgrep -f "$APP_PATH/Contents/MacOS/" >/dev/null 2>&1 || break
+  /bin/sleep 0.5
+done
+if /usr/bin/pgrep -f "$APP_PATH/Contents/MacOS/" >/dev/null 2>&1; then
+  fail "EchoBench 仍在运行，请手动退出应用后重试安装。"
+fi
+
+NEW_PATH="$APP_PATH.new.$$"
+OLD_PATH="$APP_PATH.old.$$"
+/bin/rm -rf "$NEW_PATH"
+if ! /usr/bin/ditto "$STAGED" "$NEW_PATH"; then
+  /bin/rm -rf "$NEW_PATH"
+  fail "更新安装失败：无法写入应用目录。请从发布页手动下载安装。"
+fi
+if [ -e "$APP_PATH" ]; then
+  if ! /bin/mv "$APP_PATH" "$OLD_PATH"; then
+    /bin/rm -rf "$NEW_PATH"
+    fail "更新安装失败：没有权限替换当前应用。请从发布页手动下载安装。"
+  fi
+fi
+if ! /bin/mv "$NEW_PATH" "$APP_PATH"; then
+  if [ -e "$OLD_PATH" ]; then /bin/mv "$OLD_PATH" "$APP_PATH"; fi
+  /bin/rm -rf "$NEW_PATH"
+  fail "更新安装失败，已恢复旧版本。请从发布页手动下载安装。"
+fi
+/bin/rm -rf "$OLD_PATH"
+/usr/bin/xattr -dr com.apple.quarantine "$APP_PATH" >/dev/null 2>&1 || true
+/usr/bin/open "$APP_PATH"
+/bin/rm -rf "$(/usr/bin/dirname "$STAGED")" "$ARCHIVE"
+/bin/rm -f "$0"
+/bin/rmdir "$UPDATE_DIR" >/dev/null 2>&1 || true
+`;
+  writeFileSync(scriptPath, script, { mode: 0o755 });
+  clearDownloadedUpdate();
+  logMain(`开始安装更新 ${update.version} → ${appBundlePath}`);
+  const child = spawn('/bin/bash', [scriptPath], { detached: true, stdio: 'ignore' });
+  child.unref();
+  app.quit();
 }
 
 function showAbout(): void {
@@ -341,7 +652,7 @@ function buildMenu(): void {
   };
   const updateItem = (): MenuItemConstructorOptions => ({
     label: tr('检查更新…'),
-    click: () => void checkForUpdates(true),
+    click: () => void checkGitHubRelease(),
   });
   const aboutItem = (): MenuItemConstructorOptions => ({
     label: tr('关于 EchoBench'),
@@ -404,9 +715,9 @@ if (!gotLock) {
   });
 
   app.on('before-quit', (event) => {
-    if (updateTimer) {
-      clearInterval(updateTimer);
-      updateTimer = null;
+    if (updateDownload) {
+      updateDownload.controller.abort();
+      updateDownload = null;
     }
     if (shuttingDown || !serverProcess) return;
     event.preventDefault();
@@ -448,12 +759,10 @@ if (!gotLock) {
     });
     buildMenu();
     try {
+      cleanupUpdateDirectory();
       await startServer();
       serverReady = true;
       createWindow();
-      setTimeout(() => void checkForUpdates(false), 8000);
-      updateTimer = setInterval(() => void checkForUpdates(false), 24 * 60 * 60 * 1000);
-      updateTimer.unref();
     } catch (error) {
       dialog.showErrorBox('EchoBench 启动失败', error instanceof Error ? error.message : String(error));
       app.quit();
