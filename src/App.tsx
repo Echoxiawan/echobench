@@ -812,7 +812,12 @@ export function App() {
     void runTask('执行滑动…', async () => {
       await commitTyping();
       // 锚点必须先于滑动取：滑动会改变页面，事后 inspect 拿到的是滑动后落在起点的其他元素。
-      const anchor = recording ? await window.studio.inspect(start.x, start.y).then((recorded) => recorded.target).catch(() => undefined) : undefined;
+      // iOS 改用缓存控件树，避免录制时 XCTest 快照扰动分页/滚动控件导致页面回弹。
+      const anchor = recording
+        ? await (session.platform === 'ios' ? window.studio.inspectCached(start.x, start.y) : window.studio.inspect(start.x, start.y))
+          .then((recorded) => recorded.target)
+          .catch(() => undefined)
+        : undefined;
       await window.studio.swipe(direction, duration, start, end);
       if (recording) recordSwipeStep({ direction, duration, start, end, startRatio, endRatio, anchor });
     });
@@ -846,8 +851,12 @@ export function App() {
     const points = defaultSwipePoints(direction, session.width, session.height);
     const startRatio = { xRatio: Number((points.start.x / session.width).toFixed(4)), yRatio: Number((points.start.y / session.height).toFixed(4)) };
     const endRatio = { xRatio: Number((points.end.x / session.width).toFixed(4)), yRatio: Number((points.end.y / session.height).toFixed(4)) };
-    // 同样先取锚点再执行滑动，避免锚到滑动后的页面元素。
-    const anchor = recording ? await window.studio.inspect(points.start.x, points.start.y).then((recorded) => recorded.target).catch(() => undefined) : undefined;
+    // 同样先取锚点再执行滑动，避免锚到滑动后的页面元素；iOS 读缓存树避免 XCTest 快照导致回弹。
+    const anchor = recording
+      ? await (session.platform === 'ios' ? window.studio.inspectCached(points.start.x, points.start.y) : window.studio.inspect(points.start.x, points.start.y))
+        .then((recorded) => recorded.target)
+        .catch(() => undefined)
+      : undefined;
     await window.studio.swipe(direction, 520, points.start, points.end);
     if (recording) recordSwipeStep({ direction, duration: 520, start: points.start, end: points.end, startRatio, endRatio, anchor });
   });

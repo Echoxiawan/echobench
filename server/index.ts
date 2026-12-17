@@ -482,6 +482,13 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
     await syncActiveAndroidDisplay();
     return sendJson(response, 200, await client.inspectFresh(value.x, value.y));
   }
+  // 录制滑动锚点只读缓存树：iOS XCTest 的 page source 快照会加载分页控件并改变滚动位置。
+  if (method === 'POST' && path === '/api/session/inspect-cached') {
+    const value = await readBody<{ x: number; y: number }>(request);
+    if (!client.getSession()) throw new HttpError(409, '尚未连接设备会话');
+    await syncActiveAndroidDisplay();
+    return sendJson(response, 200, client.inspectCached(value.x, value.y));
+  }
   if (method === 'POST' && path === '/api/session/input') {
     const value = await readBody<{ target: Target; value: string; clearFirst: boolean }>(request);
     await syncActiveAndroidDisplay();
@@ -501,7 +508,8 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, pat
       await androidSwipe(activeConfig!.deviceId, value.direction, value.duration, start, end, displayId);
       client.markAction();
     } else await client.swipe(value.direction, value.duration, start, end);
-    scheduleSourceRefresh();
+    // iOS 滑动后不抓 page source：XCTest 快照会加载分页/滚动控件并改变滚动位置，导致刚滑完的页面回弹。
+    scheduleSourceRefresh({ skipIos: true });
     return sendJson(response, 200, { ok: true });
   }
   if (method === 'POST' && path === '/api/session/back') {
@@ -919,8 +927,13 @@ function requireGestureTarget(target: Target | undefined): void {
   if (!target || (!target.locator && !target.coordinate && !target.bounds)) throw new HttpError(400, '手势需要控件定位器或坐标目标');
 }
 
-/** 记录期间才在 iOS 后台刷新控件树；Android 操作后同时检查前台虚拟屏是否切换（如 MuMu 12 多标签打开 App）。 */
-function scheduleSourceRefresh(): void {
+/**
+ * 记录期间才在 iOS 后台刷新控件树；Android 操作后同时检查前台虚拟屏是否切换（如 MuMu 12 多标签打开 App）。
+ * skipIos 用于滑动：XCTest 的 page source 快照会加载分页/滚动控件并改变滚动位置，
+ * 滑动刚结束时抓取会让页面回弹；下一次录制点击会由 ensureSourceAfterAction 按需刷新。
+ */
+function scheduleSourceRefresh(options: { skipIos?: boolean } = {}): void {
+  if (options.skipIos && activeConfig?.platform === 'ios') return;
   if (activeConfig?.platform === 'ios' && !recordingActive) return;
   const delay = activeConfig?.platform === 'ios' ? 600 : 250;
   const deviceId = activeConfig?.platform === 'android' ? activeConfig.deviceId : null;

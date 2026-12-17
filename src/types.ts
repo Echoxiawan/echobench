@@ -402,6 +402,7 @@ export interface StudioApi {
   tap(x: number, y: number, record?: boolean, recordMode?: TargetMode): Promise<RecordedTap>;
   setRecording(recording: boolean): Promise<void>;
   inspect(x: number, y: number): Promise<RecordedTap>;
+  inspectCached(x: number, y: number): Promise<RecordedTap>;
   input(target: Target, value: string, clearFirst: boolean): Promise<void>;
   swipe(direction: 'up' | 'down' | 'left' | 'right', duration: number, start?: Point, end?: Point): Promise<void>;
   back(): Promise<void>;

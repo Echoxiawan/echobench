@@ -126,6 +126,7 @@ export const studioApi: StudioApi = {
   tap: (x, y, record = false, recordMode) => post('/api/session/tap', { x, y, record, recordMode }),
   setRecording: (recording) => post('/api/record/state', { recording }),
   inspect: (x, y) => post('/api/session/inspect', { x, y }),
+  inspectCached: (x, y) => post('/api/session/inspect-cached', { x, y }),
   input: (target: Target, value, clearFirst) => post('/api/session/input', { target, value, clearFirst }),
   swipe: (direction, duration, start, end) => post('/api/session/swipe', { direction, duration, start, end }),
   back: () => post('/api/session/back'),
